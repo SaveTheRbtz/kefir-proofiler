@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: Apache-2.0
+# Adapted from Kefir's trace_pair.py for standalone use. Identify comparison pages as Proofiler.
+"""Offline links into two verified recordings. No sampling or execution here."""
+from html import escape
+import os
+from pathlib import Path
+from urllib.parse import quote
+
+
+def timeline_link(directory, output):
+    page = (directory / "timeline.html").resolve(strict=True)
+    try:
+        relative = os.path.relpath(page, output.parent.resolve())
+    except ValueError:  # Windows volumes can differ.
+        return page.as_uri()
+    return quote(Path(relative).as_posix())
+
+
+def panel(label, href, stats, scale):
+    def window(row, text):
+        a, b = (round(row[k] * 1e6) for k in ("start_s", "end_s"))
+        return f'<a href="{href}#window={a},{b}">{escape(text)}</a>'
+
+    def bar(key, title):
+        size = stats[key] / scale * 100
+        return f'<i class="{key}" title="{title}" style="width:{size:.5f}%"></i>'
+
+    n = len(stats["by_cpu_s"])
+    active = stats["scheduled_s"] / stats["wall_s"]
+    out = [f'<section><h2><a href="{href}">{label} ↗</a> · {stats["wall_s"]:.3f} s</h2>',
+           f'{escape(stats["binary"][:12])} · {active:.2f} / {n} CPUs running',
+           '<div class="bar">', bar("scheduled_s", "Scheduled"),
+           bar("gap_with_ready_s", "Gap with ready work"), bar("shortfall_s", "Shortfall"),
+           '</div><h3>Largest unfilled gaps</h3>']
+    for row in stats["largest_shortfalls"][:4]:
+        busy = row["busiest"]
+        name = busy[0]["name"] if busy else "No checker"
+        out.append(f'<p>{row["shortfall_s"]:.3f} CPU-s · ' +
+                   window(row, f'{name} at {row["start_s"]:.3f} s') + '</p>')
+    if not stats["largest_shortfalls"]:
+        out.append("<p>No unfilled gap</p>")
+    tails = [t for t in stats.get("worker_tails", []) if t["shortfall_share_s"] > 0]
+    if tails:
+        out.append("<h3>Last workers by share of shortfall</h3>")
+        for row in tails[:3]:
+            out.append(f'<p>{row["shortfall_share_s"]:.3f} CPU-s · ' +
+                       window(row, row["name"]) + '</p>')
+    samples = stats.get("samples_by_occupancy", {}).get("samples", {})
+    unit = "cycle samples" if stats.get("cycle_period") else "CPU samples"
+    for key, title in [("full", "All CPUs running"), ("shortfall", "Unfilled gap")]:
+        if key in samples:
+            group = samples[key]
+            out.append(f'<h3>{title} · {group["count"]:,} {unit}</h3>')
+            for site, count in list(group["locations"].items())[:3]:
+                out.append(f'<p title="{escape(site)}">{count:,} · {escape(site.split("::")[-1])}</p>')
+    return "".join(out) + "</section>"
+
+
+def write(output, left, right, a, b):
+    """Decompose the change in elapsed seconds using the same capacity."""
+    n = len(a["by_cpu_s"])
+    rows = []
+    for key, title in (("scheduled_s", "Scheduled"), ("gap_with_ready_s", "Gap with ready work"),
+                       ("shortfall_s", "Shortfall"), ("wall_s", "Elapsed")):
+        x, y = (s[key] / (1 if key == "wall_s" else n) for s in (a, b))
+        rows.append(f'<tr><th class="{key}">{title}</th><td>{x:.3f}</td><td>{y:.3f}</td>'
+                    f'<td>{y-x:+.3f}</td></tr>')
+    scale = n * max(a["wall_s"], b["wall_s"])
+    cards = [panel(label, timeline_link(folder, output), stats, scale)
+             for label, folder, stats in (("Before", left, a), ("After", right, b))]
+    with output.open("x", encoding="utf-8") as page:
+        page.write(f"""<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kefir Proofiler · Compare proof timelines</title>
+<style>
+*{{box-sizing:border-box}} body{{margin:34px auto;padding:0 18px;max-width:1100px;background:#0c141c;
+color:#dbe7ef;font:14px/1.5 system-ui}} h1,h2{{margin:0}} h3{{font:600 14px system-ui;margin:20px 0 6px}}
+header{{color:#4cdbc9;font-weight:bold;letter-spacing:2px}} a{{color:#8ddcfa}} p{{margin:5px 0;color:#b4c7d7}}
+table{{width:100%;font-variant-numeric:tabular-nums;border-collapse:collapse;margin:22px 0;text-align:right}}
+th,td{{border-bottom:1px solid #2e4254;padding:6px}} th:first-child{{text-align:left}}
+main{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px}}
+section{{background:#12202c;border:1px solid #293847;border-radius:9px;padding:20px;overflow-wrap:anywhere}}
+section p{{font:13px/1.5 monospace}} .bar{{display:flex;height:16px;margin-top:12px;background:#0c141c}}
+.scheduled_s{{color:#43ccb6}} .gap_with_ready_s{{color:#f1b353}} .shortfall_s{{color:#ed8489}}
+i{{background:currentColor}}
+</style>
+<header>KEFIR PROOFILER　/　{int(a["cases"])} {"EXPORT" if a["cases"] == 1 else "EXPORTS"}</header><h1>Compare proof timelines</h1>
+<p>Seconds of elapsed time · Divide each component in CPU-seconds by {n} logical CPUs.
+One recording per setting. Use separate timing pairs to estimate speedups.</p>
+<table><tr><th>Component</th><th>Before</th><th>After</th><th>Change</th></tr>{"".join(rows)}</table>
+<main>{"".join(cards)}</main>
+<p>Bars use a common time scale. Gap links open all cores at that interval and name the busiest
+checker there. Sample counts can include inlined work and can be affected by throttling.</p></html>""")

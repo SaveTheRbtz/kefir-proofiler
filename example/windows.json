@@ -1,0 +1,8 @@
+{
+  "name": "Example (simulated)",
+  "target": [100, 0, 1000000],
+  "checker_sha256": "simulated",
+  "input_sha256": "simulated",
+  "report": {"outcome": "accept"},
+  "switches": 8
+}

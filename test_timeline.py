@@ -1,0 +1,418 @@
+# SPDX-License-Identifier: Apache-2.0
+# Adapted from Kefir's test_timeline.py for standalone use. Test the independent renderer.
+"""Known scheduler sequences for the Linux and ETW timelines."""
+from contextlib import redirect_stdout
+import base64
+import gzip
+import re
+import shutil
+import subprocess
+import sys
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from prooftrace import Trace, attach_paths, classify_samples, linux, summarize, wait_reason, windows
+from proofiler import compare
+from live import decode
+
+
+class Standalone(unittest.TestCase):
+    def test_example_from_another_directory(self):
+        here = Path(__file__).resolve().parent
+        with TemporaryDirectory() as tmp:
+            capture = Path(tmp) / "example"
+            capture.mkdir()
+            for name in ("windows.json", "switches.txt"):
+                shutil.copyfile(here / "example" / name, capture / name)
+            summary = subprocess.check_output(
+                [sys.executable, "-ESB", here / "proofiler.py", "render", "example", "--json"],
+                cwd=tmp, text=True,
+            )
+            data = json.loads(summary)
+            self.assertEqual(data, json.loads((capture / "summary.json").read_bytes()))
+            self.assertEqual(data["shortfall_s"], .42)
+            self.assertEqual(data["wait_overlap"]["combined_s"], .17)
+            page = (capture / "timeline.html").read_text(encoding="utf-8")
+            payload = re.search(r'atob\("([A-Za-z0-9+/=]+)"\)', page)[1]
+            trace = json.loads(gzip.decompress(base64.b64decode(payload)))
+            self.assertEqual(trace["duration"], 1_000_000)
+            self.assertEqual(len(trace["threads"]), 3)
+            self.assertEqual(trace["wait_overlap"], data["wait_overlap"])
+
+
+class Timeline(unittest.TestCase):
+    def setUp(self):
+        self.report = dict(elapsed_seconds=1, checker_sha256="image", results=[
+            dict(pid=8, start_seconds=0, seconds=1, name="proof"),
+        ])
+        self.cores = [["core0", [0, 4]], ["core1", [1]]]
+        self.raw = """\
+      8/8       [004] 900.000000000: PERF_RECORD_COMM exec: kefir:8/8
+      8/8       [004] 900.100000000: PERF_RECORD_FORK(8:9):(8:8)
+      8/9       [000] 900.110000000: PERF_RECORD_SWITCH IN
+      8/8       [004] 900.190000000: context-switches/period=1/:
+\tffffffff82a00000 schedule
+\tffffffff82b00000 futex_do_wait
+
+      8/8       [004] 900.200000000: PERF_RECORD_SWITCH OUT
+      7/7       [004] 900.200000000: PERF_RECORD_COMM exec: unrelated:7/7
+      8/9       [000] 900.250000000: cpu-clock/period=10000000/u:
+\t00000000000a0000 kefir::check::environment::kernel::defeq::compare
+      8/9       [000] 900.300000000: PERF_RECORD_SWITCH OUT preempt
+      8/9       [001] 900.400000000: PERF_RECORD_SWITCH IN
+      8/9       [001] 900.800000000: PERF_RECORD_EXIT(8:9):(7:7)
+      8/8       [000] 900.900000000: PERF_RECORD_SWITCH IN
+      8/8       [000] 901.000000000: PERF_RECORD_EXIT(8:8):(7:7)
+"""
+
+    def decode(self, raw):
+        return linux(Trace(self.report, self.cores, "Linux"), 900, StringIO(raw)).data()
+
+    def test_migration_smt_overlap_and_gap(self):
+        data = self.decode(self.raw)
+        self.assertEqual(data["threads"], [[0, 8, "Process"], [0, 9, "Checker"]])
+        self.assertEqual(data["samples"][0][:4], [250000, 1, 0, "Compare"])
+        stats = summarize(data)
+        self.assertEqual(stats["by_cpu_s"], {0: .29, 1: .4, 4: .2})
+        self.assertEqual(stats["time_at_concurrency_s"], {0: .2, 1: .71, 2: .09})
+        self.assertEqual(stats["thread_seconds"]["Process"]["sync"], .7)
+        self.assertEqual(stats["thread_seconds"]["Checker"]["ready"], .1)
+        self.assertEqual(stats["capacity_gap_s"], 2.11)
+        self.assertEqual(stats["full_core_gap_s"], 1.2)
+        self.assertEqual(stats["gap_with_ready_s"], .1)
+        self.assertEqual(stats["shortfall_s"], 2.01)
+        gap, = stats["largest_shortfalls"]
+        self.assertEqual(gap["busiest"][0], dict(name="proof", tid=9, role="Checker", run_s=.59))
+        self.assertEqual(gap["sites"], {"kefir::check::environment::kernel::defeq::compare": 1})
+
+    def test_comparison_links_and_checks_workload_before_writing(self):
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            a, b = root / "old #1", root / "new"
+            output = root / "report.html"
+            for directory in (a, b):
+                directory.mkdir()
+                data = self.decode(self.raw)
+                data["cases"][0][0] = "<input>"
+                stats = summarize(data)
+                (directory / "summary.json").write_text(json.dumps(stats))
+                (directory / "timeline.html").touch()
+                (directory / "cores.json").write_text(json.dumps(self.cores))
+                info = dict(arena="same", checker_sha256=stats["binary"],
+                            results=[dict(name="<input>", outcome="accept")])
+                (directory / "arena.json").write_text(json.dumps(info))
+            with redirect_stdout(StringIO()):
+                compare(a, b, html=output)
+                with self.assertRaises(FileExistsError):
+                    compare(a, b, html=output)
+            page = output.read_text(encoding="utf-8")
+            self.assertIn("old%20%231/timeline.html#window=0,1000000", page)
+            self.assertIn("&lt;input&gt;", page)
+            self.assertNotIn("<input>", page)
+            self.assertIn("<td>0.297</td>", page)  # 0.89 scheduled seconds / three CPUs
+            info["results"][0]["outcome"] = "reject"
+            (b / "arena.json").write_text(json.dumps(info))
+            with self.assertRaisesRegex(ValueError, "different inputs"):
+                compare(a, b, html=root / "wrong.html")
+            self.assertFalse((root / "wrong.html").exists())
+
+    def test_samples_use_global_half_open_gaps_before_display_binning(self):
+        trace = Trace(self.report, self.cores, "Linux perf")
+        trace.threads = [[0, 8, "Process"], [0, 9, "Checker"], [0, 10, "Worker"]]
+        trace.span(0, 0, 1000000, 0)
+        trace.span(1, 0, 10, 4)
+        trace.span(1, 10, 30, -1, "ready")
+        trace.span(1, 30, 1000000, 4)
+        trace.span(2, 0, 20, 1)
+        trace.span(2, 30, 1000000, 1)
+        for time in (9, 10, 19, 20, 30, 1000000):
+            trace.sample(0, time, 0, ["leaf"], outer="caller")
+        trace.load_samples = [trace.samples[3].copy()]
+        data = trace.data()
+        data["gap_slices"] = []
+        summarize(data, gap_slices=data["gap_slices"])
+        groups = classify_samples(data)
+        self.assertEqual(data["gap_slices"], [[10, 20, 0, 1], [20, 30, 1, 1]])
+        self.assertEqual([s[5] for s in data["samples"]],
+                         ["full", "ready", "ready", "shortfall", "full", "outside"])
+        self.assertEqual(groups["samples"]["ready"], dict(count=2, locations={"leaf": 2}))
+        self.assertEqual(groups["functions"]["full"]["locations"], {"caller": 2})
+        self.assertEqual(groups["load_samples"], {"shortfall": dict(count=1, locations={"leaf": 1})})
+
+    def test_lbr_keeps_unknown_leaf_and_matches_only_real_callers(self):
+        line = "cpu-clock/period=10000000/u:"
+        event = "17003 cycles/period=17003,call-graph=lbr/u:"
+        raw = self.raw.replace(line, event + "\n\t10 [unknown]\n\t40 kefir::solver+0x4")
+        trace = linux(Trace(self.report, self.cores, "Linux perf"), 900, StringIO(raw))
+        data = trace.data()
+        data["gap_slices"] = []
+        stats = summarize(data, gap_slices=data["gap_slices"])
+        self.assertEqual(stats["cycle_period"], 17003)
+        self.assertEqual(stats["top_sample_locations"], {"[unknown]": 1})
+        classify_samples(data)
+        calls = attach_paths(data, trace.paths)
+        self.assertEqual(calls["callers"], {"kefir::solver": 1,
+                         "kefir::check::environment::kernel::defeq::compare": 1})
+        self.assertEqual(data["samples"][0][5], "shortfall")
+        with self.assertRaisesRegex(ValueError, "cycle sampling period"):
+            self.decode(raw.replace("17003 cycles", "4000 cycles"))
+        with self.assertRaisesRegex(ValueError, "unrecognized cycle"):
+            self.decode(raw.replace("call-graph=lbr", "call-graph=no"))
+
+    def test_live_capture_clips_only_observed_dispatches(self):
+        events = """QPC 1000
+C 0 1
+P 8 1000 2000
+O 1250 9 0 1 0
+I 1400 9 1 0 0
+S 1100 9 0 123
+S 1450 9 1 123
+complete
+"""
+
+        def read(text):
+            return decode(dict(name="live", checker_sha256="digest", pid=8), StringIO(text),
+                          lambda offsets: {123: ("kefir::positive::push", "kefir::compare")})
+        result = summarize(read(events).data())
+        self.assertEqual(result["by_cpu_s"], {0: .25, 1: .6})
+        self.assertEqual(result["thread_seconds"]["Thread"]["ready"], .15)
+        self.assertEqual(result["phase_samples"], {"Compare": 2})
+        self.assertEqual(result["top_functions"], {"kefir::compare": 2})
+        for bad in ["S 1100 9 1", "S 1300 9 0", "S 1100 33 0"]:
+            with self.assertRaisesRegex(ValueError, "matching dispatch"):
+                read(events.replace("S 1100 9 0", bad))
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            read(events.replace("complete", ""))
+
+    def test_live_stacks_match_qpc_thread_and_sample_ip(self):
+        events = """QPC 1000
+C 0 1
+P 8 1000 2000
+O 1500 9 0 1 0
+S 1100 9 0 123
+S 1200 9 0 123
+B 1100 10 123 83
+B 1100 9 123 80 80 85
+B 1200 9 124 81
+B 1201 9 123 82
+complete
+"""
+
+        def resolve(offsets):
+            self.assertEqual(offsets, {123, 79, 84})
+            return {123: ("leaf", "outer"), 79: ("kefir::step (x.rs:5)", "kefir::step"),
+                    84: ("runtime", "runtime")}
+
+        info = dict(name="live", checker_sha256="digest", pid=8, stacks=True)
+        trace = decode(info, StringIO(events), resolve)
+        data = trace.data()
+        data["gap_slices"] = []
+        summarize(data, gap_slices=data["gap_slices"])
+        classify_samples(data)
+        self.assertEqual(attach_paths(data, trace.paths),
+                         dict(matched=1, samples=2, callers={"kefir::step (x.rs:5)": 1}))
+        for points in (data["samples"], data["functions"]):
+            self.assertEqual(points[0][6], [data["details"].index("kefir::step (x.rs:5)")] * 2)
+            self.assertEqual(len(points[1]), 6)
+        with self.assertRaisesRegex(ValueError, "ambiguous stack"):
+            decode(info, StringIO(events.replace("1100 10", "1100 9")), resolve)
+        with self.assertRaisesRegex(ValueError, "no matching"):
+            decode(info, StringIO(events.replace("1100 9 123 80", "1100 9 122 80")),
+                   lambda _: {123: ("leaf", "outer")})
+
+    def test_shortfalls_split_on_ready_and_clip_threads_and_samples(self):
+        trace = Trace(self.report, [["core", [0, 1]]], "Linux perf")
+        trace.threads = [[0, 9, "Checker"], [0, 10, "Worker"]]
+        trace.span(0, 0, 950000, 0)
+        trace.span(1, 150000, 200000, 1)
+        trace.span(1, 200000, 400000, -1, "ready")
+        trace.span(1, 400000, 500000, 1)
+        trace.sample(0, 150000, 0, ["outside"])
+        trace.sample(0, 500000, 0, ["inside"])
+        stats = summarize(trace.data())
+        self.assertEqual(stats["shortfall_s"], .7)
+        self.assertEqual(stats["gap_with_ready_s"], .2)
+        big, small = stats["largest_shortfalls"]
+        self.assertEqual((big["shortfall_s"], big["start_s"], big["end_s"]), (.55, .5, 1))
+        self.assertEqual(big["busiest"][0]["run_s"], .45)
+        self.assertEqual(big["sites"], {"inside": 1})
+        self.assertEqual((small["shortfall_s"], small["samples"]), (.15, 0))
+
+    def test_precise_load_keeps_leaf_offset_separate_from_cpu_samples(self):
+        load = """\
+      8/9       [000] 900.225000000:   100007   mem_load_retired.l3_miss/period=2053,call-graph=no/upp:   00000000000a0010 memcpy+0x10
+"""
+        raw = self.raw.replace("      8/9       [000] 900.250", load+"      8/9       [000] 900.250")
+        raw = raw.replace(": cpu-clock/", ": 10000000  cpu-clock/").replace(
+            ": context-switches/", ": 1  context-switches/")
+        stats = summarize(self.decode(raw.replace("::compare\n", "::compare+0x56\n")))
+        self.assertEqual(stats["load_period"], 100007)
+        self.assertEqual(stats["requested_load_period"], 2053)
+        self.assertEqual(stats["top_load_locations"], {"memcpy+0x10": 1})
+        self.assertEqual(stats["top_sample_locations"], {"kefir::check::environment::kernel::defeq::compare": 1})
+        with self.assertRaisesRegex(ValueError, "sampling period"):
+            self.decode(raw.replace(load, load + load.replace("2053", "4093")))
+        with self.assertRaisesRegex(ValueError, "sampling period"):
+            self.decode(raw.replace(load, load + load.replace("100007", "4093")))
+        with self.assertRaisesRegex(ValueError, "sampling period"):
+            self.decode(raw.replace("100007", ""))
+        with self.assertRaisesRegex(ValueError, "unrecognized load"):
+            self.decode(raw.replace(",call-graph=no", ""))
+
+    def test_attempt_excludes_preemption_and_matches_thread(self):
+        row = self.report["results"][0]
+        line = "PROOF_SPAN 9 900150000000 900500000000 Frozen 14 73 403 false test.δ x"
+        row["attempts"] = [line]
+        data = self.decode(self.raw)
+        self.assertEqual(data["attempts"], [
+            [150000, 500000, 1, "Frozen", 14, 73, 403, False, 250000, "test.δ x"]])
+        item, = summarize(data)["busiest_attempts"]
+        self.assertEqual((item["tid"], item["name_id"], item["run_s"]), (9, 14, .25))
+        # First 50 ms share one free lane with another running thread.
+        # Two 100 ms slices get two spare lanes each. Exclude preemption.
+        self.assertEqual(item["shortfall_share_s"], .425)
+        for broken in (line.replace(" 9 ", " 10 "), line.replace("900150", "900000"),
+                       line.replace("false", "unknown"), line.replace("Frozen", "other")):
+            row["attempts"] = [broken]
+            with self.assertRaises(ValueError):
+                self.decode(self.raw)
+
+    def test_shortfall_ranking_skips_covered_work_and_counts_ready_threads(self):
+        trace = Trace(self.report, self.cores, "test")
+        trace.threads = [[0, i, "Worker"] for i in range(3)]
+        trace.span(0, 0, 1000000, 0)
+        trace.span(1, 0, 900000, 4)
+        trace.span(2, 0, 900000, -1, "ready")
+        trace.attempts = [
+            [0, 900000, 1, "Frozen", 11, 0, 10, True, 900000, "covered"],
+            [900000, 1000000, 0, "Frozen", 12, 1, 10, True, 100000, "tail"],
+        ]
+        stats = summarize(trace.data())
+        self.assertEqual(stats["busiest_attempts"][0]["declaration"], "covered")
+        item, = stats["most_exposed_attempts"]
+        self.assertEqual(item["declaration"], "tail")
+        self.assertEqual(item["shortfall_share_s"], stats["shortfall_s"])
+
+    def test_worker_windows_preserve_total_gap_and_overlap(self):
+        trace = Trace(self.report, self.cores, "Linux perf")
+        trace.cases.append(dict(pid=11, start_seconds=.3, seconds=.7, name="other"))
+        trace.threads = [[0, 9, "Worker"], [0, 10, "Worker"], [1, 12, "Worker"]]
+        trace.span(0, 100000, 500000, 0)
+        trace.span(1, 200000, 700000, 1)
+        trace.span(2, 300000, 900000, 4)
+        stats = summarize(trace.data())
+        rows = stats["team_windows"]
+        self.assertEqual([r["teams"] for r in rows],
+                         [[], ["proof"], ["other", "proof"], ["other"], []])
+        self.assertAlmostEqual(sum(r["gap_s"] for r in rows), stats["capacity_gap_s"])
+        self.assertEqual(stats["largest_exports"][0]["last_two_finishes_apart_s"], .2)
+        tail, = stats["worker_tails"]
+        self.assertEqual(tail, dict(name="proof", tid=10, start_s=.5, end_s=.7,
+                                    run_s=.2, shortfall_share_s=.1))
+
+    def test_last_worker_only_gets_uncovered_dispatches(self):
+        trace = Trace(self.report, self.cores, "Linux perf")
+        trace.cases.append(dict(pid=11, start_seconds=0, seconds=1, name="other"))
+        trace.threads = [[0, 9, "Worker"], [0, 10, "Worker"], [1, 11, "Main"], [1, 12, "Reader"]]
+        trace.span(0, 0, 100000, 1)
+        trace.span(1, 0, 250000, 0)
+        trace.span(1, 250000, 800000, -1, "sync")
+        trace.span(1, 800000, 900000, 4)
+        trace.span(2, 100000, 250000, 1)
+        trace.span(3, 100000, 250000, -1, "ready")
+        stats = summarize(trace.data())
+        tail, = stats["worker_tails"]
+        self.assertEqual(tail["run_s"], .25)
+        self.assertEqual(tail["shortfall_share_s"], .2)
+        self.assertFalse(stats["attempt_shares_us"])
+
+    def test_tied_workers_have_no_tail(self):
+        trace = Trace(self.report, self.cores, "Linux perf")
+        trace.threads = [[0, 9, "Worker"], [0, 10, "Worker"]]
+        trace.span(0, 0, 800000, 1)
+        trace.span(1, 0, 800000, 0)
+        tail, = summarize(trace.data())["worker_tails"]
+        self.assertEqual(tail["shortfall_share_s"], 0)
+        self.assertEqual(tail["run_s"], 0)
+
+    def test_spare_lane_merges_migrations_and_keeps_gaps_before_surplus(self):
+        trace = Trace(self.report, self.cores, "Linux perf")
+        trace.threads = [[0, i, "Thread"] for i in range(4)]
+        trace.span(0, 0, 200000, 0)
+        trace.span(0, 200000, 1000000, 4)
+        trace.span(1, 500000, 1000000, 0)
+        trace.span(2, 500000, 1000000, 1)
+        trace.span(3, 400000, 1000000, -1, "ready")
+        gaps = []
+        stats = summarize(trace.data(), gap_slices=gaps)
+        self.assertEqual(gaps, [[0, 400000, 2, 0], [400000, 500000, 1, 1]])
+        self.assertEqual(sum((b - a) * q for a, b, q, _ in gaps), stats["shortfall_s"] * 1e6)
+        self.assertEqual(sum((b - a) * r for a, b, _, r in gaps), stats["gap_with_ready_s"] * 1e6)
+
+    def test_wait_evidence(self):
+        for symbol, kind in (("io_schedule", "io"), ("futex_wait", "sync"),
+                             ("do_nanosleep", "timer"), ("schedule", "wait"),
+                             ("__x64_sys_read", "wait")):
+            self.assertEqual(wait_reason(["schedule", symbol])[0], kind)
+        self.assertEqual(wait_reason([])[0], "wait")
+
+    def test_waits_compete_for_the_same_gap_after_ready_work(self):
+        trace = Trace(self.report, self.cores, "Linux perf")
+        trace.threads = [[0, i, "Worker"] for i in range(6)]
+        trace.span(0, 0, 1000000, 0)
+        trace.span(1, 0, 1000000, -1, "ready")
+        trace.span(2, 400000, 900000, 1)
+        trace.span(3, 0, 300000, -1, "sync", "mutex")
+        trace.span(4, 100000, 1000000, -1, "sync", "join")
+        trace.span(5, 200000, 800000, -1, "io", "read")
+        trace.span(5, 800000, 900000, -1, "timer")
+        stats = summarize(trace.data())
+        waits = stats["wait_overlap"]
+        self.assertEqual(stats["shortfall_s"], .5)
+        self.assertEqual(waits["combined_s"], .5)
+        sync, io, timer = waits["groups"]
+        self.assertEqual((sync["thread_s"], sync["overlap_s"]), (1.2, .5))
+        self.assertEqual((io["thread_s"], io["overlap_s"]), (.6, .2))
+        self.assertEqual(sync["example"], dict(name="proof", tid=4, site="join",
+                                               start_s=.1, end_s=1, exposed_s=.4))
+        self.assertEqual(timer["overlap_s"], 0)
+        self.assertNotIn("example", timer)
+
+    def test_reject_incomplete_or_ambiguous_capture(self):
+        for broken in (self.raw + "PERF_RECORD_LOST 1\n", self.raw.rsplit("8/8", 1)[0],
+                       self.raw.replace("8/9       [001] 900.800", "8/9       [000] 900.800"),
+                       self.raw.replace("8/9       [000]", "8/9       [004]"),
+                       self.raw.replace("PERF_RECORD_SWITCH IN", "other")):
+            with self.assertRaises(ValueError):
+                summarize(self.decode(broken))
+
+    def test_windows_wakeup_separates_ready_delay(self):
+        info = dict(name="proof", checker_sha256="image", target=[30, 100, 1100], switches=3)
+        raw = """\
+QPC 1000
+C 0 3
+P 30 100 1100
+I 100 42 0 0 0
+O 200 42 0 5 29
+R 300 42 3 0 0
+I 450 42 3 0 0
+O 500 42 3 5 9
+I 750 42 0 0 0
+O 1100 42 0 4 0
+complete
+"""
+        stats = summarize(windows(info, StringIO(raw)).data())
+        self.assertEqual(stats["thread_seconds"]["Thread"],
+                         dict(run=.5, sync=.1, ready=.15, io=.25))
+        self.assertEqual(stats["wait_overlap"]["combined_s"], .35)
+        for broken in (raw.replace("complete", ""), raw.replace("P 30", "P 31"),
+                       raw.replace("O 500 42 3", "O 500 42 0")):
+            with self.assertRaises(ValueError):
+                windows(info, StringIO(broken))
+
+
+if __name__ == "__main__":
+    unittest.main()

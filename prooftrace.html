@@ -1,0 +1,584 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0. Adapted from Kefir, with a standalone header and navigation. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kefir Proofiler · Timeline</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--fg:#ecf2f6;--dim:#96abbc;--edge:#293847;--bg:#0c141c}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif}
+main{max-width:1920px;margin:auto;padding:22px clamp(10px,2vw,34px)}
+header,nav,#legend,#status,#gaps{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+h1{font-size:24px;letter-spacing:-.8px;margin:0;font-weight:650}
+header b{color:#4cdbc9;font-size:12px;letter-spacing:2px}
+#meta{margin-left:auto;color:var(--dim);font:12px monospace}
+nav{margin:17px 0}
+select,button{border:1px solid #354b5e;background:#162635;color:var(--fg);border-radius:5px;
+ font:inherit;min-height:32px;padding:4px 10px;cursor:pointer}
+button:hover,select:hover{border-color:#4cdbc9}
+select{max-width:min(410px,90vw)}
+#range{margin-left:auto;font:13px monospace}
+#permalink{color:#83ddda;font-size:13px}
+#status{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:1px;
+ background:var(--edge);border:1px solid var(--edge);border-radius:7px;overflow:hidden}
+#status div{background:#12202c;padding:10px 14px;color:var(--dim);font-size:12px}
+strong{display:block;color:var(--fg);font:600 19px/1.5 ui-monospace,monospace}
+#legend{font-size:12px;color:#ccd8e3;gap:15px;margin:15px 0 8px}
+i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}
+canvas{display:block;width:100%;cursor:crosshair;touch-action:none}
+#plot{border:1px solid var(--edge);overflow:hidden;border-radius:6px;background:#101c28}
+#tip{position:fixed;max-width:min(440px,95vw);background:#f2f7f8;color:#0c141c;padding:10px 14px;
+ white-space:pre-wrap;pointer-events:none;border-radius:5px;font:13px/1.5 ui-monospace,monospace;
+ overflow-wrap:anywhere;box-shadow:0 5px 15px #0005}
+p{color:var(--dim);font-size:12px;margin:9px 0}
+#gaps{margin:16px 0;font-size:13px}
+#gaps button{font:12px monospace}
+#waits{font-size:13px;margin:12px 0}
+#waits summary{cursor:pointer;color:#a6e6e2}
+#waits table{border-collapse:collapse;max-width:100%;font:12px monospace}
+#waits th,#waits td{text-align:right;padding:5px 9px;border-bottom:1px solid var(--edge)}
+#waits th:first-child,#waits td:first-child{text-align:left}
+#waits button{font:12px monospace;min-height:25px;overflow-wrap:anywhere}
+#waits div{overflow-x:auto}
+#windows button,#shortfalls button,#attempts button,#tails button{margin:0 6px 4px 0;font:12px monospace}
+#attempts button{border-bottom:3px solid #8ddcea}
+#attempts button.miss{border-color:#ff9076}
+#sites{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:7px}
+#sites div{background:#162635;padding:8px 10px;border-radius:3px;font:12px monospace;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#sites span{display:block;margin-top:5px;color:#bdd1de;white-space:normal}
+#sites span.flip{color:#ffcf83}
+#error{white-space:pre-wrap;color:#ffaf90}
+</style>
+<main>
+<header><b>KEFIR</b><h1>Proofiler</h1><span id="meta"></span></header>
+<nav><select aria-label="Export" id="cases"></select>
+<button id="reset">Full run</button><button id="less" title="Zoom out">−</button>
+<button id="more" title="Zoom in">+</button><button id="back" aria-label="Pan left">←</button><button id="next" aria-label="Pan right">→</button>
+<select id="event" aria-label="Sample type" hidden><option value="cpu">CPU time</option></select>
+<select id="occupancy" aria-label="Filter samples by global occupancy" hidden>
+<option value="">All samples</option><option value="full">All CPUs running</option>
+<option value="ready">Gap covered by ready work</option><option value="shortfall">Unfilled gap</option>
+</select>
+<select id="caller" aria-label="Filter samples by caller" hidden><option value="">All callers</option></select>
+<span id="range"></span><a id="permalink" title="Link to this time range across all exports">Link to interval</a></nav>
+<div id="status"></div>
+<div id="legend"></div>
+<div id="plot"><canvas id="view" aria-label="Scheduler timeline by physical core, logical CPU and thread"></canvas></div>
+<div id="tip" hidden></div>
+<p>Global gap across all exports · <i style="background:#ed8489"></i>Shortfall · <i style="background:#f1b353"></i>Gap with ready work · Drag to zoom · Wheel at pointer · Double-click to reset · Hover a slice or sample for details.</p>
+<div id="gaps"></div>
+<details id="waits" hidden></details>
+<div id="attempts"></div>
+<div id="shortfalls"></div>
+<div id="tails"></div>
+<div id="windows"></div>
+<p id="sampletitle"></p><div id="sites"></div>
+<p id="note"></p><p id="error">Loading scheduler events…</p>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const states = {
+  run:["Running","#43ccb6"], ready:["Ready","#f1b353"], sync:["Sync","#b99aff"],
+  io:["I/O","#f58277"], timer:["Timer","#64ace9"], wait:["Other wait","#8394a9"],
+  new:["Awaiting first dispatch","#60758c"], sample:["CPU sample","#fff"]
+};
+const colors=["#43ccb6","#669feb","#cda6e9","#9acb6b","#f2919b","#edba6d","#5cb9d2","#e499c3"];
+function label(parent,tag,text){
+  const el=document.createElement(tag);
+  el.textContent=text; parent.append(el); return el;
+}
+function fmt(t){
+  return t<1000 ? t+" µs" : t<1000000 ? (t/1e3).toFixed(2)+" ms" : (t/1e6).toFixed(3)+" s";
+}
+async function start(){
+  const bytes=Uint8Array.from(atob("@TRACE@"),c=>c.charCodeAt(0));
+  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const d=await new Response(stream).json();
+  const cpus=d.cores.flatMap(c=>c[1]), n=cpus.length;
+  const byCore=new Map(d.cores.flatMap(([name,sibs])=>sibs.map(c=>[c,name])));
+  const [canvas,select,tip]=[$("view"),$("cases"),$("tip")], ctx=canvas.getContext("2d");
+  const eventPicker=$("event");
+  const profileUnit=d.cycle_period?"User cycle":"CPU";
+  if(d.cycle_period)eventPicker.options[0].text="User cycles";
+  if(d.load_samples?.length)eventPicker.add(new Option("L3 misses","loads"));
+  if(d.functions?.length)eventPicker.add(new Option("Enclosing function","outer"));
+  eventPicker.hidden=eventPicker.length===1;
+  eventPicker.onchange=()=>draw();
+  const occupancy=$("occupancy");
+  occupancy.hidden=!d.samples.length&&!d.load_samples?.length;
+  occupancy.onchange=()=>draw();
+  const caller=$("caller");
+  function compact(site){
+    const [outer,inline]=d.details[site].split(" → ");
+    return outer.split("::").slice(-2).join("::")+(inline?" → "+inline.split("::").at(-1):"");
+  }
+  const paths=d.samples.filter(dot=>dot[6]);
+  if(paths.length){
+    const counts=new Map();
+    for(const dot of paths)for(const id of new Set(dot[6]))counts.set(id,(counts.get(id)||0)+1);
+    caller.hidden=false;
+    caller.add(new Option("Matched stacks · "+paths.length+" / "+d.samples.length,"matched"));
+    // Inference can invoke comparison, and comparison can ask for inference.
+    // For the two modules count only the nearest visible caller per sample.
+    if(d.cycle_period){
+      const category=d.details.map(s=>s.includes("::kernel::infer::")?"infer":
+        s.includes("::kernel::defeq::")?"defeq":"");
+      const group=label(caller,"optgroup","");
+      group.label="Nearest of two kernel callers";
+      for(const dot of d.samples){
+        const rank=dot[6]?.findIndex(i=>category[i])??-1;
+        if(rank>=0)dot.requester=dot[6][rank];
+        dot.nearest=category[dot.requester]||"neither";
+        dot.shallow=rank<3?dot.nearest:"neither";
+      }
+      for(const [key,text] of [["infer","Inference"],["defeq","Definitional equality"],["neither","Neither visible"]]){
+        group.append(new Option(text,key));
+      }
+    }
+    for(const [site,count] of [...counts].sort((a,b)=>b[1]-a[1])){
+      const option=new Option(count+" · "+compact(site),site);
+      option.title=d.details[site];caller.add(option);
+    }
+    caller.onchange=()=>draw();
+  }
+  let lo=0,hi=d.duration,focus=-1,width,height,left,rows=[],anchor=null;
+  let byGap=true;
+  const meta=d.source+"  /  "+d.binary.slice(0,12)+"  /  "+d.cases.length+(d.cases.length===1?" export":" exports");
+  $("meta").textContent=meta;
+  $("note").textContent="Empty core lanes mean no selected checker was scheduled there. Other work can run in the gaps. Sibling lanes share a physical core. "+(
+    d.source==="Linux perf" ?
+    "Ready marks preemption. Wait colors name the blocking stack and include any delay after wakeup until dispatch. Dots are sampled user locations." :
+    "Ready includes preemption and observed wakeups. Other waits include unknown sites and any dispatch latency without a recorded wakeup.");
+  if(d.throttle_events)$("note").textContent+=" Perf reported "+d.throttle_events.toLocaleString()+
+    " throttle events across the recording. Burst sampling may be biased. Check totals with separate counters.";
+  if(d.cycle_period)$("note").textContent+=" User cycles · period "+d.cycle_period.toLocaleString()+
+    ". Last branch records show a bounded call history. Some callers can be missing.";
+  if(d.load_period&&d.load_period!==d.requested_load_period)
+    $("note").textContent+=" L3 sample period "+d.load_period.toLocaleString()+
+      " differs from the requested "+d.requested_load_period.toLocaleString()+".";
+  if(d.shortfalls.length){
+    const pane=$("shortfalls");
+    label(pane,"p","Fewer running and visibly ready threads than logical CPUs · Ranked by missing CPU-seconds across the whole run. Each label names the busiest thread in the interval.");
+    for(const w of d.shortfalls.slice(0,5)){
+      const thread=w.busiest[0];
+      const name=thread?thread.name+" / "+thread.tid:"No checker";
+      const el=label(pane,"button",name+" · "+w.shortfall_s.toFixed(2)+" CPU-s");
+      el.title=[fmt(Math.round(w.start_s*1e6))+" – "+fmt(Math.round(w.end_s*1e6)),
+        ...w.busiest.map(t=>t.name+" / "+t.role+" "+t.tid+" · "+fmt(Math.round(t.run_s*1e6))+" running"),
+        ...Object.entries(w.sites).map(([s,n])=>n+" of "+w.samples+" "+profileUnit+" samples · "+s)].join("\n");
+      el.onclick=()=>{select.value=focus=-1;range(w.start_s*1e6,w.end_s*1e6)};
+    }
+  }
+  if(d.tails?.length){
+    const pane=$("tails");
+    label(pane,"p","Last worker in each export · Ranked by share of shortfall while running after the previous worker finished. Click to see all CPUs over that interval.");
+    for(const t of d.tails.slice(0,5)){
+      const a=Math.round(t.start_s*1e6), b=Math.round(t.end_s*1e6);
+      const el=label(pane,"button",t.name+" · "+fmt(b-a)+" · "+t.shortfall_share_s.toFixed(3)+" CPU-s");
+      el.title="Worker "+t.tid+" · "+fmt(a)+" – "+fmt(b)+" · "+fmt(Math.round(t.run_s*1e6))+" running";
+      el.onclick=()=>{select.value=focus=-1;range(a,b)};
+    }
+  }
+  const windows=d.windows.slice().sort((a,b)=>b.gap_s-a.gap_s);
+  if(windows.length>1){
+    const pane=$("windows");
+    label(pane,"p","Gaps across all CPUs, ranked by unoccupied CPU-seconds between worker team changes. Click to inspect the whole suite.");
+    for(const w of windows.slice(0,5)){
+      const el=label(pane,"button",(w.teams.join(" + ")||"No proof workers")+" · "+w.gap_s.toFixed(2)+" CPU-s");
+      el.title=fmt(Math.round(w.start_s*1e6))+" – "+fmt(Math.round(w.end_s*1e6))+
+        " · "+w.gap_with_ready_s.toFixed(2)+" CPU-s with a ready thread";
+      el.onclick=()=>{select.value=focus=-1;range(w.start_s*1e6,w.end_s*1e6)};
+    }
+  }
+  function option(id,text){label(select,"option",text).value=id}
+  option(-1,"All exports");
+  const order=d.cases.map((c,i)=>i).sort((a,b)=>length(b)-length(a));
+  function length(i){return d.cases[i][3]-d.cases[i][2]}
+  const rank=[];
+  order.forEach((id,r)=>{rank[id]=r;option(id,d.cases[id][0]+" · "+fmt(length(id)))});
+  const work=id=>d.threads[id][0];
+  if(d.wait_overlap){
+    const {combined_s,groups}=d.wait_overlap;
+    const pane=$("waits");
+    pane.hidden=false;
+    const short=d.gap_slices.reduce((s,[a,b,n])=>s+(b-a)*n,0);
+    const us=s=>Math.round(s*1e6);
+    label(pane,"summary","Waits across the full run · "+fmt(us(combined_s))+" of "+fmt(short)+
+          " CPU time in unfilled gaps overlapped a recorded wait");
+    label(pane,"p","Each row counts at most one waiter per unfilled slot. Rows can overlap. "+
+      "This includes threads waiting for other proofs to finish. First dispatch and ready time are excluded.");
+    if(groups.length){
+      const table=label(label(pane,"div",""),"table","");
+      const head=table.insertRow();
+      for(const title of ["Role and wait","Thread time","Gap overlap · CPU time","Largest single overlap · open wait"])
+        label(head,"th",title);
+      for(const r of groups){
+        const row=table.insertRow();
+        label(row,"td",r.role+" · "+states[r.state][0]);
+        label(row,"td",fmt(us(r.thread_s)));
+        label(row,"td",fmt(us(r.overlap_s)));
+        const e=r.example, cell=label(row,"td",e?"":"—");
+        if(!e)continue;
+        const btn=label(cell,"button",e.name+" · "+fmt(us(e.exposed_s)));
+        btn.title="TID "+e.tid+" · "+e.site+" · "+fmt(us(e.start_s))+" – "+fmt(us(e.end_s));
+        btn.onclick=()=>{
+          select.value=focus=d.cases.findIndex(c=>c[0]===e.name);
+          const pad=us(e.end_s-e.start_s)/10;
+          range(us(e.start_s)-pad,us(e.end_s)+pad);
+        };
+      }
+    }
+  }
+  function explain([a,b,i,mode,name,before,steps,ok,run,title,share]){
+    return d.cases[work(i)][0]+" · TID "+d.threads[i][1]+" · "+mode+" attempt"+
+      "\n"+title+"\nName ID "+name+" · "+before+" prior entries · "+(ok?"success":"miss")+
+      "\n"+steps.toLocaleString()+" steps · "+fmt(run)+" scheduled / "+fmt(b-a)+" elapsed"+
+      "\n"+(share/1e6).toFixed(3)+" CPU-s of shortfall shared among running threads";
+  }
+  const color=i=>colors[rank[work(i)]%colors.length];
+  function range(a,b){
+    const dt=Math.min(d.duration,Math.max(Math.min(100,d.duration),Math.round(b-a)));
+    lo=Math.max(0,Math.min(d.duration-dt,Math.round(a)));
+    hi=lo+dt; tip.hidden=true; draw();
+  }
+  function reset(){const c=d.cases[focus];range(c?c[2]:0,c?c[3]:d.duration)}
+  function zoom(k,at=(lo+hi)/2){range(at-(at-lo)*k,at+(hi-at)*k)}
+  function shift(k){range(lo+(hi-lo)*k,hi+(hi-lo)*k)}
+  select.onchange=()=>{focus=+select.value;reset()};
+  $("reset").onclick=()=>{select.value=focus=-1;reset()};
+  $("more").onclick=()=>zoom(.5);$("less").onclick=()=>zoom(2);
+  $("back").onclick=()=>shift(-.65);$("next").onclick=()=>shift(.65);
+  const x=t=>left+(t-lo)*(width-left)/(hi-lo);
+  const time=px=>Math.round(lo+(px-left)*(hi-lo)/(width-left));
+  const rowHeight=24, top=34;
+
+  function draw(){
+    const dt=hi-lo, pr=window.devicePixelRatio||1;
+    width=canvas.clientWidth; left=Math.min(215,Math.max(125,width*.185));
+    rows=[];
+    function row(title,mode,key){
+      const r={title,mode,key,items:[],dots:[],busy:0};
+      rows.push(r);return r;
+    }
+    const totals={run:0,ready:0,sync:0,io:0};
+    const lanes=[],threads=[],exports=[],busy=new Map();
+    // Integrate partial buckets too, so a migration or preemption can't
+    // turn two half-bucket slices into two occupied CPUs at this zoom.
+    const columns=Math.max(1,Math.min(dt,Math.floor((width-left)/3)));
+    const step=dt/columns;
+    const load={run:row("On CPU","load","run"),ready:row("Ready","load","ready")};
+    if(d.gap_slices){
+      load.gap=row("Global gap","load","gap");
+      load.gap.ready=new Float64Array(columns);
+    }
+    for(const r of Object.values(load))r.counts=new Float64Array(columns);
+    function add(a,b,bins,count){
+      const first=Math.max(0,(a-lo)/step),end=Math.min(columns,(b-lo)/step);
+      for(let k=Math.floor(first);k<end;k++)bins[k]+=count*(Math.min(k+1,end)-Math.max(k,first));
+    }
+    totals.gap=0;
+    for(const [a,b,spare,ready] of d.gap_slices||[]){
+      if(a>=hi)break;
+      if(b<=lo)continue;
+      add(a,b,load.gap.counts,spare+ready);
+      add(a,b,load.gap.ready,ready);
+      totals.gap+=(spare+ready)*(Math.min(b,hi)-Math.max(a,lo));
+    }
+    row("PHYSICAL CORE  /  CPU","header");
+    for(const [name,sibs] of d.cores){
+      busy.set(name,[]);
+      for(const cpu of sibs)lanes[cpu]=row(name+"  /  "+cpu,"lane",cpu);
+    }
+    const current=order.filter(id=>(focus<0||focus===id)&&d.cases[id][2]<hi&&d.cases[id][3]>lo);
+    const loads=eventPicker.value==="loads";
+    const outer=eventPicker.value==="outer";
+    const points=loads?d.load_samples:outer?d.functions:d.samples;
+    const unit=loads?"L3 miss":profileUnit;
+    states.sample[0]=unit+" sample";
+    $("legend").replaceChildren();
+    const legend=focus<0?current.slice(0,colors.length).map(id=>[d.cases[id][0],colors[rank[id]%colors.length]]):Object.values(states);
+    for(const [name,hue] of legend){
+      const span=label($("legend"),"span",name);
+      const swatch=document.createElement("i");swatch.style.background=hue;span.prepend(swatch);
+    }
+    if(focus<0&&current.length>colors.length)label($("legend"),"span","+"+(current.length-colors.length)+" more · colors repeat");
+    if(focus<0){
+      row("EXPORTS  /  LONGEST FIRST","header");
+      for(const id of current.slice(0,9))exports[id]=row(d.cases[id][0],"case",id);
+    }else{
+      row("THREAD  /  TID","header");
+      d.threads.forEach(([id,tid,role],i)=>{
+        if(id===focus)threads[i]=row(role+"  /  "+tid,"thread",i);
+      });
+    }
+    for(const v of d.spans){
+      const [a,b,i,c,s]=v;
+      if(a>=hi)break;
+      if(b<=lo||focus>=0&&work(i)!==focus)continue;
+      const delta=Math.min(b,hi)-Math.max(a,lo);
+      totals[s]=(totals[s]||0)+delta;
+      if(s==="run"||s==="ready")add(a,b,load[s].counts,1);
+      const tr=threads[i];
+      if(tr)tr.items.push(v);
+      if(s!=="run")continue;
+      lanes[c].busy+=delta;lanes[c].items.push(v);
+      busy.get(byCore.get(c)).push(v);
+      if(tr)tr.busy+=delta;
+      const ex=exports[work(i)];
+      if(ex){ex.busy+=delta;ex.items.push(v)}
+    }
+    const phases={}, samples={}, sites=new Map();
+    const depths=d.cycle_period&&!caller.value?new Map():null;
+    if(points.length){
+      row(loads?"L3 MISSES  /  SAMPLED LOADS · PERIOD "+d.load_period:
+        outer?"CPU SAMPLES  /  ENCLOSING FUNCTION":
+        d.cycle_period?"USER CYCLES  /  LBR · PERIOD "+d.cycle_period:"CPU SAMPLES  /  LOCATION","header");
+      for(const name of ["Decode","Syntax","Infer","Evaluate","Reduce","Compare","Other"])
+        samples[name]=row(name,"sample",name);
+    }
+    for(const dot of points){
+      const [t,i,c,s]=dot;
+      if(t>=hi)break;
+      if(t<lo||focus>=0&&work(i)!==focus||occupancy.value&&dot[5]!==occupancy.value)continue;
+      if(caller.value&&caller.value!==dot.nearest&&
+        (!dot[6]||caller.value!=="matched"&&!dot[6].includes(+caller.value)))continue;
+      phases[s]=(phases[s]||0)+1;
+      sites.set(dot[4],(sites.get(dot[4])||0)+1);
+      if(depths){
+        let site=depths.get(dot[4]);
+        if(!site){
+          site={short:{infer:0,defeq:0,neither:0},full:{infer:0,defeq:0,neither:0},callers:new Map()};
+          depths.set(dot[4],site);
+        }
+        site.short[dot.shallow]++;
+        site.full[dot.nearest]++;
+        const id=dot.requester;
+        if(id!==undefined)site.callers.set(id,(site.callers.get(id)||0)+1);
+      }
+      (samples[s]||samples.Other).dots.push(dot);
+      lanes[c].dots.push(dot);
+      if(threads[i])threads[i].dots.push(dot);
+    }
+    const attempts=$("attempts");
+    attempts.replaceChildren();
+    if(d.attempts?.length){
+      const visible=d.attempts.filter(([a,b,i])=>a<hi&&b>lo&&(focus<0||work(i)===focus));
+      label(attempts,"p",visible.length+" attempts ≥10 ms overlapping the view · Ranked by "+
+        (byGap?"share of shortfall":"scheduled time")+" over each entire attempt. Coral marks an inconclusive attempt.");
+      for(const v of visible){
+        const tr=threads[v[2]];
+        if(tr)(tr.attempts??=[]).push(v);
+      }
+      const rankBy=(a,b)=>(byGap && b[10]-a[10]) || b[8]-a[8];
+      for(const v of visible.sort(rankBy).slice(0,6)){
+        const [a,b,i,mode,name,,,ok,run,title,share]=v;
+        const suffix=title.length>36?"…"+title.slice(-35):title;
+        const metric=byGap?(share/1e6).toFixed(3)+" CPU-s":fmt(run);
+        const el=label(attempts,"button",d.cases[work(i)][0]+" · "+(suffix||"#"+name)+" · "+metric);
+        el.title=explain(v);
+        if(!ok)el.className="miss";
+        el.onclick=()=>{select.value=focus=work(i);range(a,b)};
+      }
+      const sort=label(attempts,"button",byGap?"Rank by scheduled time":"Rank by share of shortfall");
+      sort.onclick=()=>{byGap=!byGap;draw()};
+    }
+    const gaps=[];let empty=0;
+    for(const [core,slices] of busy.entries()){
+      let t=lo;
+      function check(end){
+        if(t<end){gaps.push([t,end,core]);empty+=end-t}
+      }
+      for(const [a,b] of slices){check(a);t=Math.max(t,b)}
+      check(hi);
+    }
+    gaps.sort((a,b)=>(b[1]-b[0])-(a[1]-a[0]));
+    $("gaps").replaceChildren();
+    label($("gaps"),"span",gaps.length?"Largest physical-core gaps":"All cores covered");
+    for(const [a,b,name] of gaps.slice(0,5)){
+      const el=label($("gaps"),"button",name+" · "+fmt(b-a));
+      el.title=fmt(a)+" – "+fmt(b);
+      el.onclick=()=>range(a-(b-a)*.15,b+(b-a)*.15);
+    }
+    $("status").replaceChildren();
+    function stat(key,val){label(label($("status"),"div",key),"strong",val)}
+    stat("Logical CPUs in use",(totals.run/dt).toFixed(2)+" / "+n);
+    stat("Physical cores in use",(d.cores.length-empty/dt).toFixed(2)+" / "+d.cores.length);
+    stat("Ready · thread time",fmt(totals.ready));
+    stat("Sync · thread time",fmt(totals.sync));
+    stat("I/O · thread time",fmt(totals.io));
+    const topPhase=Object.entries(phases).sort((a,b)=>b[1]-a[1])[0];
+    if(topPhase)stat("Top sample · "+topPhase[1].toLocaleString(),topPhase[0]);
+    const count=Object.values(phases).reduce((a,b)=>a+b,0);
+    $("sampletitle").textContent=count?(loads?"Sampled instructions in ":outer?"Enclosing functions in ":"First visible locations in ")+count.toLocaleString()+
+      " "+unit+" samples · Hover for the full symbol"+(loads?" · Bar heights relative to the busiest bin in each row":""):
+      points.length?"No matching samples in this interval":"";
+    if(count&&depths)$("sampletitle").textContent+=
+      " · Nearest caller within three frames → all visible frames. Amber indicates a change of leader.";
+    $("sites").replaceChildren();
+    for(const [index,n] of [...sites].sort((a,b)=>b[1]-a[1]).slice(0,8)){
+      const symbol=d.details[index], rate=(100*n/count).toFixed(1)+"%";
+      const el=label($("sites"),"div",rate+"  "+symbol.split("::").at(-1));
+      el.title=n.toLocaleString()+" samples · "+symbol;
+      el.style.background="linear-gradient(to right,#1d4551 "+rate+",#162635 "+rate+")";
+      if(depths){
+        const {short:a,full:b,callers}=depths.get(index);
+        const format=c=>"Infer "+c.infer+" · Defeq "+c.defeq+" · Neither "+c.neither;
+        const flip=(a.infer-a.defeq)*(b.infer-b.defeq)<0;
+        label(el,"span","3 · "+format(a));
+        const detail=label(el,"span","All · "+format(b));
+        if(flip)detail.className="flip";
+        if(callers.size)el.title+="\nNearest visible inference or comparison callers"+
+          [...callers].sort((x,y)=>y[1]-x[1]).slice(0,5)
+            .map(([id,n])=>"\n"+n.toLocaleString()+" · "+d.details[id]).join("");
+      }
+    }
+    $("range").textContent=fmt(lo)+" – "+fmt(hi)+"  ·  "+fmt(dt);
+    $("permalink").href="#window="+lo+","+hi;
+    height=top+rows.length*rowHeight+6;
+    canvas.style.height=height+"px";
+    canvas.width=width*pr;canvas.height=height*pr;
+    ctx.scale(pr,pr);ctx.font="12px ui-monospace,monospace";ctx.textBaseline="middle";
+    const text=(s,px,y,c="#acc0d2")=>{ctx.fillStyle=c;ctx.fillText(s,px,y)};
+    const rect=(px,y,w,h,c)=>{ctx.fillStyle=c;ctx.fillRect(px,y,w,h)};
+    const grid=Math.max(1,Math.floor((width-left)/115));
+    for(let j=0;j<grid;j++){
+      const t=lo+Math.round(dt*j/grid);
+      text(fmt(t),x(t)+3,16);
+    }
+    rows.forEach((r,j)=>{
+      const y=top+j*rowHeight;
+      if(r.mode==="header"){
+        rect(0,y,width,22,"#1c3042");text(r.title,10,y+11,"#ccdeed");return;
+      }
+      if(r.mode==="load"){
+        const scale=r.key==="ready"?Math.max(n,Math.ceil(Math.max(...r.counts)-1e-7)):n;
+        const hue=r.key==="gap"?"#ed8489":states[r.key][1];
+        text(r.title+" / "+scale,10,y+11,hue);
+        text((totals[r.key]/dt).toFixed(1),left-46,y+11);
+        rect(left,y+1,width-left,20,"#1c3042");
+        const w=(width-left)/columns;
+        r.counts.forEach((v,k)=>{
+          const h=v*20/scale;
+          rect(left+k*w,y+21-h,w+.2,h,hue);
+          if(r.ready)rect(left+k*w,y+21-h,w+.2,r.ready[k]*20/scale,states.ready[1]);
+        });
+        return;
+      }
+      const band=r.mode==="case", metric=r.mode==="sample"?String(r.dots.length):
+        band?(r.busy/dt).toFixed(1)+"×":Math.round(100*r.busy/dt)+"%";
+      const max=Math.floor((left-60)/7.3);
+      text(r.title.length<=max?r.title:r.title.slice(0,max-1)+"…",10,y+11);
+      text(metric,left-46,y+11,"#e5eef4");
+      rect(left,y+1,width-left,20,j%2?"#0c1621":"#0a131b");
+      ctx.save();ctx.beginPath();ctx.rect(left,y,width-left,22);ctx.clip();
+      if(band){
+        const c=d.cases[r.key];rect(x(c[2]),y+1,x(c[3])-x(c[2]),20,"#29394a");
+      }
+      for(let k=0;k<grid;k++)rect(x(lo+dt*k/grid),y,1,22,"#243243");
+      for(const [a,b,i,c,s] of r.items){
+        const running=s==="run",h=running?15:8,dy=running?4:7,w=x(b)-x(a);
+        const hue=running&&focus<0?color(i):states[s][1];
+        rect(x(a),y+dy,Math.max(.65,w-.3),h,hue);
+        if(w>85&&!band){
+          const str=running?(focus<0?d.cases[work(i)][0]:"CPU "+c+" · "+d.threads[i][1]):states[s][0];
+          if(ctx.measureText(str).width+8<w&&h>10)text(str,x(a)+4,y+11,"#0a181d");
+        }
+      }
+      for(const [a,b,,,,,,ok] of r.attempts||[]){
+        rect(x(a),y+19,Math.max(.65,x(b)-x(a)-.5),3,ok?"#8ddcea":"#ff9076");
+      }
+      if(r.mode==="sample"){
+        const bins=new Uint32Array(Math.ceil((width-left)/3)+1);
+        for(const [t] of r.dots)bins[Math.floor((x(t)-left)/3)]++;
+        const full=loads?bins.reduce((a,b)=>Math.max(a,b),1):Math.max(1,dt/10000*n*3/(width-left));
+        bins.forEach((count,k)=>{
+          if(count){
+            const h=Math.max(2,Math.min(18,18*count/full));
+            rect(left+k*3,y+20-h,2.7,h,"#9cc8ff");
+          }
+        });
+      }else if(dt<4000000||r.dots.length<width/4){
+        for(const [t] of r.dots)rect(x(t),y+1,1.6,3,"#fff");
+      }
+      ctx.restore();
+    });
+  }
+  canvas.onwheel=e=>{
+    e.preventDefault();zoom(e.deltaY>0?1.45:.68,Math.max(lo,time(e.offsetX)));
+  };
+  canvas.onpointerdown=e=>{
+    if(e.offsetX<left){
+      const r=rows[Math.floor((e.offsetY-top)/rowHeight)];
+      if(r?.mode==="case"){select.value=focus=r.key;reset()}
+      return;
+    }
+    anchor=e.offsetX;canvas.setPointerCapture(e.pointerId);
+  };
+  canvas.onpointerup=e=>{
+    if(anchor===null)return;
+    const start=anchor;anchor=null;
+    if(Math.abs(e.offsetX-start)>4)range(time(Math.min(start,e.offsetX)),time(Math.max(start,e.offsetX)));
+    else draw();
+  };
+  canvas.onpointercancel=()=>{anchor=null;draw()};
+  canvas.ondblclick=reset;
+  canvas.onpointerleave=()=>tip.hidden=true;
+  canvas.onpointermove=e=>{
+    const px=e.offsetX,y=e.offsetY,t=time(px),j=Math.floor((y-top)/rowHeight),r=rows[j];
+    if(anchor!==null){
+      draw();ctx.fillStyle="#c6eafb33";ctx.fillRect(anchor,top,px-anchor,height-top);
+      tip.hidden=true;return;
+    }
+    tip.hidden=true;
+    if(!r||r.mode==="header")return;
+    let msg=r.title;
+    if(px>=left&&r.mode==="load"){
+      const n=r.counts.length,bin=Math.min(n-1,Math.floor(n*(px-left)/(width-left)));
+      const step=(hi-lo)/n;
+      const unit=r.key==="gap"?" CPUs across all exports\n"+
+        (r.counts[bin]-r.ready[bin]).toFixed(2)+" shortfall · "+r.ready[bin].toFixed(2)+" with ready work":" threads";
+      msg+=" · mean "+r.counts[bin].toFixed(2)+unit+"\n"+
+        fmt(Math.round(lo+bin*step))+" – "+fmt(Math.round(lo+(bin+1)*step));
+    }else if(px>=left){
+      const dot=r.dots.find(v=>Math.abs(x(v[0])-px)<3&&(r.mode==="sample"||y-top-j*rowHeight<6));
+      const v=r.items.find(v=>v[0]<=t&&t<v[1]);
+      const attempt=r.attempts?.find(([a,b])=>a<=t&&t<b);
+      if(!v&&!dot)msg+="\n"+fmt(t)+(r.mode==="sample"?" · No sample":" · No selected work");
+      else{
+        const i=dot?dot[1]:v[2], [id,tid,role]=d.threads[i], [name,pid,,,idle]=d.cases[id];
+        msg=name+(idle?" · background":"")+"\nPID "+pid+" · "+role+" "+tid;
+        if(dot){
+          msg+="\n"+fmt(dot[0])+" · "+dot[3]+" · "+states.sample[0]+" · CPU "+dot[2]+"\n"+d.details[dot[4]];
+          if(dot[6]){
+            msg+="\n\nCallers · nearest first\n"+dot[6].slice(0,10).map(compact).join("\n");
+            if(dot[6].length>10)msg+="\n+"+(dot[6].length-10)+" more";
+          }
+        }
+        else{
+          const [a,b,,cpu,s,site]=v;
+          msg+="\n"+states[s][0]+(cpu>=0?" · "+byCore.get(cpu)+" · CPU "+cpu:"")+
+            "\n"+fmt(a)+" – "+fmt(b)+" · "+fmt(b-a)+(site?"\n"+d.details[site]:"");
+        }
+      }
+      if(attempt)msg+="\n"+explain(attempt);
+    }
+    tip.textContent=msg;tip.hidden=false;
+    tip.style.left=Math.max(4,Math.min(e.clientX+14,innerWidth-tip.offsetWidth-6))+"px";
+    tip.style.top=Math.max(4,Math.min(e.clientY+15,innerHeight-tip.offsetHeight-6))+"px";
+  };
+  function openInterval(){
+    const match=/^#window=(\d+),(\d+)$/.exec(location.hash);
+    select.value=focus=-1;
+    if(match&&+match[1]<+match[2]&&+match[2]<=d.duration)range(+match[1],+match[2]);
+    else reset();
+  }
+  window.addEventListener("resize",draw);
+  window.addEventListener("hashchange",openInterval);
+  openInterval();$("error").textContent="";
+}
+start().catch(e=>$("error").textContent=e.message);
+</script>
+</html>

@@ -1,0 +1,106 @@
+# Kefir Proofiler
+
+See where [Kefir](https://github.com/SaveTheRbtz/kefir) spends time checking Lean proofs.
+Follow a proof across CPU cores, find the worker that finishes last, and see whether
+a wait left any cores without work.
+
+**Already have a `timeline.html`?** Open it in a recent browser. The data and viewer
+are in the file. It works offline.
+
+![Three proof exports share eight logical CPUs. The red gap grows near the end as Init and Reachability finish.](images/overview.png)
+
+## Try it in a minute
+
+You need Python 3.11 or newer to turn a recording into a timeline. The example
+uses a simulated one-second recording. It runs on any platform with the Python
+standard library.
+
+```sh
+git clone https://github.com/SaveTheRbtz/kefir-proofiler.git
+cd kefir-proofiler
+python3 proofiler.py render example
+```
+
+On Windows, use `py -3` in place of `python3`. Open **`example/timeline.html`**.
+
+1. Expand **Waits across the full run**. The three threads spent 660 ms waiting
+   for synchronization. Only 170 ms of those waits overlapped a shortage of work.
+2. Click the **140.00 ms** example in the **Sync** row. Hover over the purple
+   wait to see which thread slept and why.
+3. Drag across a shorter interval to zoom. Double-click the plot or choose
+   **Full run** to start over.
+
+## Find the last busy worker
+
+In the Linux recording above, look at **Global gap**. Red marks capacity that
+visible runnable checker threads could not fill. Amber means there was a thread
+ready to run. Other programs can use an empty lane.
+
+Under **Last worker in each export**, choose **std**. Select **Unfilled gap**
+in the sample filter to see where the checker was working during the gap.
+
+![The last 301 milliseconds of the Std worker show activity on CPU 3 while the other seven lanes are empty.](images/std-tail.png)
+
+For about 301 ms, one logical CPU ran Std while the other seven had almost no
+checker work. This is a useful place to look for a long proof. Hover over the
+sample dots to see which functions ran. Use **Link to interval** to bookmark
+this part of the recording.
+
+| Question | Where to look |
+| --- | --- |
+| Did another export fill the gap? | Select an export. **Global gap** still covers every export. |
+| Was a thread ready, asleep, or waiting for I/O? | Select the export and hover over its thread lanes. |
+| What ran while the machine was busy? | Choose **All CPUs running** in the sample filter. |
+| Did the wait delay the run? | Check **Gap overlap**. Several waits can cover the same gap. Measure a change separately to establish its effect. |
+
+Controls appear when the recording contains the corresponding events.
+
+## Open your own recording
+
+Use [Kefir’s recording guide](https://github.com/SaveTheRbtz/kefir/blob/codex/arena-minute/scripts/bench/README.md#proof-timelines)
+to capture a run. Give Proofiler the **folder** containing the recording.
+
+```sh
+python3 proofiler.py render recordings/before
+```
+
+Open `recordings/before/timeline.html`. Keep `summary.json` if you want to
+compare runs. Rendering again replaces both generated files.
+
+- **Linux perf** requires `perf.data`, `arena.json`, `cores.json` and the
+  `perf` command. Keep the original checker executable at its recorded path
+  until rendering finishes.
+- **Windows ETW** requires `windows.json` and `switches.txt`.
+- **Live Windows samples** use `slice.json` and `switches.txt`. Install
+  `llvm-symbolizer`, put the matching `kefir.pdb` beside the recorded executable
+  and run `python3 proofiler.py render recordings/live --image path/to/kefir.exe`.
+
+## Compare two checks
+
+Render both complete runs using the same version of Proofiler. Use the same
+inputs, verdicts and CPU set. Choose a new filename for the comparison.
+
+```sh
+python3 proofiler.py render recordings/after
+python3 proofiler.py compare recordings/before recordings/after --html comparison.html
+```
+
+Open **`comparison.html`** and follow a gap link to jump to that interval in
+either recording. Keep the two recording folders in place so the links work.
+Use repeated runs with recording turned off to measure a speedup.
+
+## Help and privacy
+
+A timeline can contain export names, function names, thread IDs and sampled
+locations. Review it before sharing. Raw recordings can also contain local
+paths and addresses.
+
+[Report a problem](https://github.com/SaveTheRbtz/kefir-proofiler/issues)
+with your OS, browser, recording type and the error message.
+[SaveTheRbtz](https://github.com/SaveTheRbtz) maintains Proofiler.
+
+## License
+
+[BSD 3-Clause](LICENSE). The viewer, trace readers, comparison tool and tests
+adapted from [Kefir](https://github.com/SaveTheRbtz/kefir/tree/e140637966e51ede51ec9822cbbc7345a6244b21/scripts/bench)
+retain the [Apache License 2.0](LICENSE-APACHE) as marked in the files.

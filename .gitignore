@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+/recordings/
+/target/
+perf.data*
+arena.json
+cores.json
+slice.json
+switches.txt
+windows.json
+summary.json
+timeline.html
+comparison.html
+!/example/switches.txt
+!/example/windows.json
