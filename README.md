@@ -206,6 +206,32 @@ It preserves the launch delays and the cost of reading the input. The
 less work can still start too late. Use a separate run for `--phases` or
 `--under` since the removed work could be in those samples too.
 
+### How much faster must a second change be?
+
+Suppose that 40% of a worker's time goes to applying functions, 50% to
+comparing types and 10% to everything else. Count a comparison inside an
+application **only under comparison**. If applications run four times faster,
+they now cost 10% of the original time. Together with the unchanged work,
+20% stays fixed. The 50% spent comparing types is still eligible.
+
+Save these fractions of the **original** worker time in `split.csv`.
+
+```csv
+export,fixed,eligible
+mathlib,0.20,0.50
+```
+
+```sh
+python3 proofiler.py budget recordings/before/timeline.html --target 60 --factor 5 --split split.csv
+```
+
+Read **required_factor** for the speedup needed in comparison alone.
+At 5×, the example keeps `0.20 + 0.50 / 5 = 0.30` of Mathlib's worker time.
+Leave out an export to keep all its work at the recorded speed. Give each
+included export one row. Both fractions must be nonnegative and their sum
+cannot exceed one. The model applies the same split to each worker on that
+export. Check the slowest lane separately if the mix varies by worker.
+
 ## Compare two checks
 
 Render both complete runs using the same version of Proofiler. Use the same

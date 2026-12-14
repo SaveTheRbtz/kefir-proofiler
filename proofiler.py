@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 
-from budget import budget, read_remaining, stack_hits
+from budget import budget, read_remaining, read_split, stack_hits
 from prooftrace import render
 
 
@@ -117,6 +117,8 @@ def main():
     scope.add_argument("--under", nargs="+", help="match functions or their callers by name fragment")
     scope.add_argument("--remaining", type=Path, metavar="CSV",
                        help="model work removal by export before applying the worker speedup")
+    scope.add_argument("--split", type=Path, metavar="CSV",
+                       help="apply the factor only to the eligible part of each export's remaining work")
     pair = commands.add_parser("compare", help="compare two already rendered captures")
     pair.add_argument("left", type=Path, help="before folder")
     pair.add_argument("right", type=Path, help="after folder")
@@ -126,12 +128,14 @@ def main():
         if args.action == "coverage":
             coverage(args.timeline, args.symbols, sys.stdout)
         elif args.action == "budget":
-            remaining = None
-            if args.remaining:
-                with args.remaining.open(encoding="utf-8", newline="") as f:
-                    remaining = read_remaining(f)
+            costs = {}
+            for name, path, parse in [("remaining", args.remaining, read_remaining),
+                                      ("split", args.split, read_split)]:
+                if path:
+                    with path.open(encoding="utf-8", newline="") as f:
+                        costs[name] = parse(f)
             budget(read_timeline(args.timeline), args.target, args.factor, args.phases, sys.stdout,
-                   under=args.under, remaining=remaining)
+                   under=args.under, **costs)
         elif args.action == "compare":
             compare(args.left, args.right, html=args.html)
             if args.html:

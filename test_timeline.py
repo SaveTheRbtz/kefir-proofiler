@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from prooftrace import Trace, attach_paths, classify_samples, linux, summarize, wait_reason, windows
-from budget import budget, read_remaining
+from budget import budget, read_remaining, read_split
 from proofiler import compare, coverage, read_timeline
 from live import decode
 
@@ -33,9 +33,9 @@ class TimeBudget(unittest.TestCase):
                                 [5_000_000, 6_000_000, 0, 1, "sync", 0]],
                          samples=[])
 
-    def rows(self, target=3, factor=2, phases=None, under=None, remaining=None):
+    def rows(self, target=3, factor=2, phases=None, **scope):
         out = StringIO()
-        budget(self.data, target, factor, phases, out, under=under, remaining=remaining)
+        budget(self.data, target, factor, phases, out, **scope)
         return list(csv.DictReader(StringIO(out.getvalue())))
 
     def test_late_launch_and_combined_service(self):
@@ -73,6 +73,30 @@ class TimeBudget(unittest.TestCase):
         for rows in ("", "a,nan", "a,1.1", "a,-1", "a,0\na,1", "a", ",0", '"a,0'):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 read_remaining(StringIO("export,remaining\n" + rows))
+
+    def test_two_disjoint_changes(self):
+        costs = read_split(StringIO("export,fixed,eligible\nb,0.25,0.5\n"))
+        cap, gaps, b, pool_b, a, pool_a = self.rows(split=costs)
+        # On b keep 0.5 s and halve 1 s. The unlisted worker keeps both seconds.
+        self.assertEqual([float(r["modeled_s"]) for r in (cap, gaps, b, pool_b, a, pool_a)],
+                         [2, 5.5, 3, 2.5, 3, 2.5])
+        self.assertEqual(float(b["required_factor"]), 2)
+        self.assertEqual(float(cap["eligible_s"]), .5)
+        self.assertEqual(float(cap["fixed_s"]), 1.75)
+        self.assertEqual(float(a["eligible_s"]), 0)
+        self.assertEqual(self.rows(split={"a": (0, 0), "b": (0, .75)}),
+                         self.rows(remaining={"a": 0, "b": .75}))
+
+    def test_split_rejects_double_counting(self):
+        for row in ("", "a,.6,.5", "a,-.1,.2", "a,0,nan", "a,.25", "a,0,1\na,0,1"):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                read_split(StringIO("export,fixed,eligible\n" + row))
+        with self.assertRaisesRegex(ValueError, "no worker service"):
+            self.rows(split={"typo": (.1, .2)})
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            self.rows(split={"a": (.1, .2)}, under=["infer"])
+        with self.assertRaisesRegex(ValueError, "choose"):
+            self.rows(split={"a": (.1, .2)}, remaining={"a": .3})
 
     def test_sample_shares_are_worker_local(self):
         self.data["samples"] = [[1_100_000, 1, 0, "Infer"], [1_200_000, 1, 0, "Compare"]]

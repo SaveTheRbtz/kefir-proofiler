@@ -26,25 +26,38 @@ def stack_hits(data, symbols, *, require_matches=False):
         raise ValueError("no sampled symbol matches " + ", ".join(sorted(unseen)))
 
 
-def read_remaining(stream):
-    """Parse the modeled fractions of worker CPU left on named exports."""
+def _fractions(stream, columns):
     reader = csv.reader(stream, strict=True)
     try:
-        if next(reader, None) != ["export", "remaining"]:
-            raise ValueError("expected CSV header export,remaining")
+        header = ["export", *columns]
+        if next(reader, None) != header:
+            raise ValueError("expected CSV header " + ",".join(header))
         result = {}
         for row in reader:
-            if len(row) != 2 or not row[0] or row[0] in result:
-                raise ValueError(f"expected a unique export and fraction on line {reader.line_num}")
-            result[row[0]] = float(row[1])
+            if len(row) != len(header) or not row[0] or row[0] in result:
+                raise ValueError(f"expected a unique export and {len(columns)} fractions on line {reader.line_num}")
+            parts = tuple(map(float, row[1:]))
+            if not all(0 <= f <= 1 for f in parts) or sum(parts) > 1:
+                raise ValueError(f"fractions must be nonnegative and sum to at most one on line {reader.line_num}")
+            result[row[0]] = parts
     except csv.Error as error:
         raise ValueError(f"invalid CSV on line {reader.line_num}") from error
-    if not result or not all(0 <= f <= 1 for f in result.values()):
-        raise ValueError("supply at least one remaining fraction, each between 0 and 1")
+    if not result:
+        raise ValueError("supply at least one export")
     return result
 
 
-def budget(data, target, factor, phases, stream, *, under=None, remaining=None):
+def read_remaining(stream):
+    """Parse the modeled fractions of worker CPU left on named exports."""
+    return {name: f for name, (f,) in _fractions(stream, ["remaining"]).items()}
+
+
+def read_split(stream):
+    """Both fractions refer to original service, before either change."""
+    return _fractions(stream, ["fixed", "eligible"])
+
+
+def budget(data, target, factor, phases, stream, *, under=None, remaining=None, split=None):
     if not (isfinite(target) and target > 0 and isfinite(factor) and factor >= 1):
         raise ValueError("use positive finite seconds and a finite speedup of at least one")
     n = sum(len(siblings) for _, siblings in data["cores"])
@@ -65,19 +78,27 @@ def budget(data, target, factor, phases, stream, *, under=None, remaining=None):
     # Preserve the measured gaps. Removing work changes CPU demand,
     # not the recorded amount of time without a running checker.
     measured = sum(runs.values())
-    if remaining is not None:
+    share = dict.fromkeys(workers, 1.)
+    if remaining is not None or split is not None:
+        if remaining is not None and split is not None:
+            raise ValueError("choose remaining work or a split")
         if phases or under:
             raise ValueError("remaining work and sampled scope could overlap")
         exports = {i: data["cases"][data["threads"][i][0]][0] for i in workers}
-        unknown = remaining.keys() - set(exports.values())
+        unknown = (split if split is not None else remaining).keys() - set(exports.values())
         if unknown:
             raise ValueError("no worker service for " + ", ".join(sorted(unknown)))
         for i, name in exports.items():
-            runs[i] *= remaining.get(name, 1.)
+            if split is None:
+                runs[i] *= remaining.get(name, 1.)
+            else:
+                fixed, eligible = split.get(name, (1., 0.))
+                kept = fixed + eligible
+                runs[i] *= kept
+                share[i] = eligible / kept if kept else 0.
 
     # Count each sample once even for overlapping or recursive calls.
     # Give no saving to a worker without samples. Report its full service.
-    share = dict.fromkeys(workers, 1.)
     missing = 0
     if phases or under:
         points = data["samples"]
