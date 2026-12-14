@@ -83,6 +83,28 @@ compare runs. Rendering again replaces both generated files.
   `llvm-symbolizer`, put the matching `kefir.pdb` beside the recorded executable
   and run `python3 proofiler.py render recordings/live --image path/to/kefir.exe`.
 
+## Choose a smaller proof for a quick test
+
+Which exports exercise the code you want to speed up? Use a timeline with CPU
+samples to count the functions you care about. You only need the saved HTML.
+
+```sh
+python3 proofiler.py coverage recordings/before/timeline.html small_application thunk_general > samples.csv
+```
+
+The first data row covers the whole recording. Each following row is one export,
+ordered by matching samples. Compare **any** divided by **samples** with the same
+fraction in the first row. A small proof with a similar share can be a useful
+first test. Also try a proof where the share is different.
+
+- **hit** counts samples whose location or visible callers contain the given
+  text, matching case. A recursive call counts once per sample.
+- **any** counts samples matching one or more searches. **overlap** counts
+  those matching at least two. Adding the hit columns counts shared work twice.
+- **with_callers** tells you how many samples have a recorded call path.
+  Missing or truncated calls can hide matches. A sample count measures where
+  work showed up. Use repeated full checks to measure time saved.
+
 ## Compare two checks
 
 Render both complete runs using the same version of Proofiler. Use the same

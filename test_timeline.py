@@ -3,8 +3,8 @@
 """Known scheduler sequences for the Linux and ETW timelines."""
 from contextlib import redirect_stdout
 import base64
+import csv
 import gzip
-import re
 import shutil
 import subprocess
 import sys
@@ -15,11 +15,38 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from prooftrace import Trace, attach_paths, classify_samples, linux, summarize, wait_reason, windows
-from proofiler import compare
+from proofiler import compare, coverage, read_timeline
 from live import decode
 
 
 class Standalone(unittest.TestCase):
+    def test_coverage_attributes_each_sample_once_to_its_export(self):
+        data = dict(details=["check", "apply", "infer"], threads=[[1], [0], [0]],
+                    cases=[["a,b"], ["b"], ["idle"]],
+                    samples=[[0, 0, 2, "", 0, "full", [0, 0, 2]],
+                             [1, 0, 2, "", 1, "full", [2, 2]],
+                             [2, 1, 2, "", 0, "full"],
+                             [3, 2, 2, "", 1, "full"]])
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "timeline.html"
+            payload = base64.b64encode(gzip.compress(json.dumps(data).encode())).decode()
+            path.write_text(f'atob("{payload}")')
+            stream = StringIO()
+            coverage(path, ["check", "infer"], stream)
+            rows = list(csv.reader(StringIO(stream.getvalue())))
+            self.assertEqual(rows, [
+                ["export", "samples", "with_callers", "any", "overlap", "hit:check", "hit:infer"],
+                ["", "4", "2", "3", "1", "2", "2"],
+                ["b", "2", "2", "2", "1", "1", "2"],
+                ["a,b", "2", "0", "1", "0", "1", "0"],
+                ["idle", "0", "0", "0", "0", "0", "0"],
+            ])
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                coverage(path, ["check", "check"], stream)
+            path.write_text("unrelated file")
+            with self.assertRaisesRegex(ValueError, "timeline"):
+                coverage(path, ["check"], stream)
+
     def test_example_from_another_directory(self):
         here = Path(__file__).resolve().parent
         with TemporaryDirectory() as tmp:
@@ -35,9 +62,9 @@ class Standalone(unittest.TestCase):
             self.assertEqual(data, json.loads((capture / "summary.json").read_bytes()))
             self.assertEqual(data["shortfall_s"], .42)
             self.assertEqual(data["wait_overlap"]["combined_s"], .17)
-            page = (capture / "timeline.html").read_text(encoding="utf-8")
-            payload = re.search(r'atob\("([A-Za-z0-9+/=]+)"\)', page)[1]
-            trace = json.loads(gzip.decompress(base64.b64decode(payload)))
+            trace = read_timeline(capture / "timeline.html")
+            with self.assertRaisesRegex(ValueError, "no CPU samples"):
+                coverage(capture / "timeline.html", ["check"], StringIO())
             self.assertEqual(trace["duration"], 1_000_000)
             self.assertEqual(len(trace["threads"]), 3)
             self.assertEqual(trace["wait_overlap"], data["wait_overlap"])

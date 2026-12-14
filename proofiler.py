@@ -2,10 +2,56 @@
 # Adapted from Kefir's timeline.py for standalone use. Recording stays with the checker.
 """Explore Kefir proof checking in a browser, offline."""
 import argparse
+import base64
+from collections import Counter
+import csv
+import gzip
 import json
 from pathlib import Path
+import re
+import sys
 
 from prooftrace import render
+
+
+def read_timeline(timeline):
+    """Read the embedded trace without running code from the page."""
+    payload = re.search(rb'atob\("([A-Za-z0-9+/=]+)"\)', timeline.read_bytes())
+    if not payload:
+        raise ValueError("expected a rendered Proofiler timeline.html")
+    return json.loads(gzip.decompress(base64.b64decode(payload[1])))
+
+
+def coverage(timeline, symbols, stream):
+    """Count CPU samples touching each requested region, once per sample."""
+    if not symbols or len(set(symbols)) != len(symbols) or not all(symbols):
+        raise ValueError("choose distinct, nonempty symbol fragments")
+    data = read_timeline(timeline)
+    if not data["samples"]:
+        raise ValueError("this timeline has no CPU samples")
+    # A sample may hit a site and several of its callers, even recursively.
+    matches = [{f"hit:{s}" for s in symbols if s in name} for name in data["details"]]
+    cases = [Counter() for _ in data["cases"]]
+    total = Counter()
+    for point in data["samples"]:
+        row = cases[data["threads"][point[1]][0]]
+        callers = point[6] if len(point) > 6 else ()
+        hits = matches[point[4]].copy()
+        for site in callers:
+            hits.update(matches[site])
+        row.update(hits)
+        row["samples"] += 1
+        row["with_callers"] += bool(callers)
+        row["any"] += bool(hits)
+        row["overlap"] += len(hits) > 1
+    for row in cases:
+        total.update(row)
+    columns = ["samples", "with_callers", "any", "overlap"] + [f"hit:{s}" for s in symbols]
+    out = csv.writer(stream, lineterminator="\n")
+    out.writerow(["export", *columns])
+    out.writerow(["", *(total[k] for k in columns)])
+    for case, row in sorted(zip(data["cases"], cases), key=lambda pair: -pair[1]["any"]):
+        out.writerow([case[0], *(row[k] for k in columns)])
 
 
 def compare(left, right, *, html=None):
@@ -66,13 +112,18 @@ def main():
     single.add_argument("directory", type=Path)
     single.add_argument("--image", type=Path, help="recorded kefir.exe for a live Windows slice")
     single.add_argument("--json", action="store_true", help="also print the full summary as JSON")
+    counts = commands.add_parser("coverage", help="count CPU samples by export and symbol as CSV")
+    counts.add_argument("timeline", type=Path, help="rendered timeline.html")
+    counts.add_argument("symbols", nargs="+", help="case-sensitive fragments of function names")
     pair = commands.add_parser("compare", help="compare two already rendered captures")
     pair.add_argument("left", type=Path, help="before folder")
     pair.add_argument("right", type=Path, help="after folder")
     pair.add_argument("--html", type=Path, help="write a new comparison page with links to both timelines")
     args = parser.parse_args()
     try:
-        if args.action == "compare":
+        if args.action == "coverage":
+            coverage(args.timeline, args.symbols, sys.stdout)
+        elif args.action == "compare":
             compare(args.left, args.right, html=args.html)
             if args.html:
                 print("Open", args.html.resolve().as_uri())
