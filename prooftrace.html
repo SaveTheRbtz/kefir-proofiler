@@ -157,7 +157,10 @@ async function start(){
   let byGap=true;
   const meta=d.source+"  /  "+d.binary.slice(0,12)+"  /  "+d.cases.length+(d.cases.length===1?" export":" exports");
   $("meta").textContent=meta;
-  $("note").textContent="Empty core lanes mean no selected checker was scheduled there. Other work can run in the gaps. Sibling lanes share a physical core. "+(
+  $("note").textContent=(d.source.includes("sample-bounded") ?
+    "Threads with no recorded switch are shown from their first to last sample. Empty edges may still contain work. " :
+    "Empty core lanes mean no selected checker was scheduled there. ")+
+    "Other work can run in the gaps. Sibling lanes share a physical core. "+(
     d.source==="Linux perf" ?
     "Ready marks preemption. Wait colors name the blocking stack and include any delay after wakeup until dispatch. Dots are sampled user locations." :
     "Ready includes preemption and observed wakeups. Other waits include unknown sites and any dispatch latency without a recorded wakeup.");

@@ -31,8 +31,40 @@ def symbolize(image, offsets):
     return names
 
 
+def continuous_runs(trace, pid, start, end, qpc, switches, dots):
+    """Bound uninterrupted runs by samples when both switches lie outside the slice."""
+    touched = set()
+    occupied = set()
+    for line in switches:
+        if line.startswith(("I ", "O ", "R ")):
+            kind, _, tid, cpu, *_ = line.split()
+            touched.add(int(tid))
+            if kind != "R":
+                occupied.add(int(cpu))
+    runs = {}
+    for tick, tid, cpu, _ in dots:
+        if not start <= tick < end:
+            raise ValueError("sample outside live capture")
+        if tid in touched:
+            continue  # Only the scheduler can establish dispatch for this thread.
+        first, last, lane = runs.get(tid, (tick, tick, cpu))
+        if tick < last or cpu != lane:
+            raise ValueError("sample without a matching dispatch")
+        runs[tid] = first, tick, cpu
+    for tid, (first, last, cpu) in runs.items():
+        a, b = (round((tick - start) * 1e6 / qpc) for tick in (first, last))
+        if cpu in occupied or a == b:
+            raise ValueError("sample without a matching dispatch")
+        occupied.add(cpu)
+        i = trace.thread(pid, tid, "Thread")
+        trace.span(i, a, b, cpu, detail="No switch · first to last CPU sample")
+        del trace.live[pid, tid]
+    if runs:
+        trace.source += " · includes sample-bounded runs"
+
+
 def decode(info, lines, resolve):
-    """Only switch records establish dispatch, including at the capture edges."""
+    """Match live samples to dispatches in a complete, fixed-cohort ETW slice."""
     switches, dots, walks = [], [], {}
     for line in lines:
         if line.startswith("S "):
@@ -54,6 +86,7 @@ def decode(info, lines, resolve):
     if pid != info["pid"] or start >= end:
         raise ValueError("wrong live target")
     trace = windows(dict(info, target=target), iter(switches), window=True)
+    continuous_runs(trace, pid, start, end, int(qpc), switches, dots)
     indices = {tid: i for i, (_, tid, _) in enumerate(trace.threads)}
     runs = defaultdict(list)
     for a, b, i, cpu, state, _ in trace.spans:

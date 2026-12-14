@@ -292,6 +292,25 @@ complete
         with self.assertRaisesRegex(ValueError, "incomplete"):
             read(events.replace("complete", ""))
 
+    def test_live_continuous_thread_needs_two_samples_and_an_exclusive_cpu(self):
+        def read(events):
+            text = "QPC 1000\nC 0 1\nP 8 1000 2000\n" + events + "complete\n"
+            return decode(dict(name="live", checker_sha256="digest", pid=8), StringIO(text),
+                          lambda offsets: {123: ("leaf", "outer")}).data()
+
+        dots = "S 1100 9 0 123\nS 1900 9 0 123\n"
+        data = read(dots + "O 1300 10 1 1 0\n")
+        report = summarize(data)
+        self.assertIn("sample-bounded", report["source"])
+        self.assertEqual(report["by_cpu_s"], {0: .8, 1: .3})
+        self.assertEqual(len(data["samples"]), 2)
+        self.assertIn("No switch", data["details"][data["spans"][1][-1]])
+        for extra in ("S 1950 9 1 123\n", "S 1800 9 0 123\n", "S 2001 9 0 123\n",
+                      "O 1300 10 0 1 0\n", "R 1200 9 0 0 0\n",
+                      "S 1300 10 0 123\nS 1500 10 0 123\n"):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "sample"):
+                read(dots + extra)
+
     def test_live_stacks_match_qpc_thread_and_sample_ip(self):
         events = """QPC 1000
 C 0 1

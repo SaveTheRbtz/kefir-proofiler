@@ -83,6 +83,12 @@ compare runs. Rendering again replaces both generated files.
   `llvm-symbolizer`, put the matching `kefir.pdb` beside the recorded executable
   and run `python3 proofiler.py render recordings/live --image path/to/kefir.exe`.
 
+If a thread runs through the entire live recording without a context switch,
+look for **sample-bounded runs** in the timeline header and the `source` field
+of `summary.json`. Proofiler shows only the interval from the first to the last
+sample on the same CPU. Blank edges can still contain work. One sample alone
+cannot establish an interval. Try a longer recording in that case.
+
 ## Choose a smaller proof for a quick test
 
 Which exports exercise the code you want to speed up? Use a timeline with CPU
