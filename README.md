@@ -130,6 +130,30 @@ first test. Also try a proof where the share is different.
   Missing or truncated calls can hide matches. A sample count measures where
   work showed up. Use repeated full checks to measure time saved.
 
+### Which operation should get the time?
+
+When a function calls another function you plan to speed up, both appear in
+`coverage`. Use `account` to divide the proof workers’ CPU time once.
+
+```sh
+python3 proofiler.py account recordings/before/timeline.html infer_miss defeq_with thunk > workers.csv
+```
+
+The first group of rows has an empty export name and covers all workers.
+Read **worker_cpu_s** as estimated CPU seconds and **fraction** as the share
+of worker CPU. For example, a sample in `thunk` called by `infer_miss` goes
+to `thunk`. The nearest visible match wins, starting at the sampled location.
+If one name matches multiple fragments, the first fragment you gave wins.
+Put specific names first.
+
+Each worker divides its running time among its own samples, even if another
+worker received many more samples per second. **[unmatched]** contains
+samples without a match. **[unsampled]** covers workers with no samples.
+These rows keep the total visible when stacks are short or symbols are
+missing. Inspect the callers before attributing time to a particular change.
+These estimates exclude other threads, waits and idle cores. Use `budget`
+below to see how those affect your deadline.
+
 ## Could faster workers meet a deadline?
 
 Start with a complete timeline that has proof workers. Try a fourfold speedup

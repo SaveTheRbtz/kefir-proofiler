@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 
+from account import account
 from budget import budget, read_remaining, read_split, stack_hits
 from prooftrace import render
 
@@ -108,6 +109,9 @@ def main():
     counts = commands.add_parser("coverage", help="count CPU samples by export and symbol as CSV")
     counts.add_argument("timeline", type=Path, help="rendered timeline.html")
     counts.add_argument("symbols", nargs="+", help="case-sensitive fragments of function names")
+    costs = commands.add_parser("account", help="divide proof worker CPU time among visible calls")
+    costs.add_argument("timeline", type=Path, help="rendered timeline.html")
+    costs.add_argument("symbols", nargs="+", help="function name fragments, most specific first")
     model = commands.add_parser("budget", help="test whether faster workers could reach a time goal")
     model.add_argument("timeline", type=Path, help="rendered timeline.html")
     model.add_argument("--target", type=float, required=True, help="target seconds for the full recording")
@@ -127,6 +131,8 @@ def main():
     try:
         if args.action == "coverage":
             coverage(args.timeline, args.symbols, sys.stdout)
+        elif args.action == "account":
+            account(read_timeline(args.timeline), args.symbols, sys.stdout)
         elif args.action == "budget":
             costs = {}
             for name, path, parse in [("remaining", args.remaining, read_remaining),

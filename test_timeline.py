@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from prooftrace import Trace, attach_paths, classify_samples, linux, summarize, wait_reason, windows
+from account import account
 from budget import budget, read_remaining, read_split
 from proofiler import compare, coverage, read_timeline
 from live import decode
@@ -37,6 +38,38 @@ class TimeBudget(unittest.TestCase):
         out = StringIO()
         budget(self.data, target, factor, phases, out, **scope)
         return list(csv.DictReader(StringIO(out.getvalue())))
+
+    def test_account_picks_nearest_visible_frame_and_separates_unsampled_cpu(self):
+        self.data.update(details=["outer", "inner", "read", "leaf"],
+                         samples=[[0, 1, 0, 0, 3, 0, [1, 1, 0]], [1, 1, 0, 0, 0, 0, [1]],
+                                  [2, 1, 0, 0, 2, 0, [0]], [3, 1, 0, 0, 3, 0],
+                                  [4, 0, 0, 0, 1, 0]])
+        out = StringIO()
+        account(self.data, ["outer", "inner", "read", "rea"], out)
+        rows = {(r["export"], r["region"]): r for r in csv.DictReader(StringIO(out.getvalue()))}
+        self.assertEqual(rows["", "inner"]["samples"], "1")
+        self.assertEqual(rows["", "outer"]["samples"], "1")
+        self.assertEqual(rows["a", "rea"]["samples"], "0")
+        self.assertEqual(rows["a", "read"]["samples"], "1")
+        self.assertEqual(float(rows["a", "[unmatched]"]["fraction"]), .25)
+        self.assertEqual(float(rows["", "[unsampled]"]["fraction"]), .5)
+        self.assertEqual(float(rows["b", "[unsampled]"]["worker_cpu_s"]), 2)
+        self.assertEqual(sum(float(r["worker_cpu_s"]) for (e, _), r in rows.items() if not e), 4)
+
+    def test_account_weights_by_each_worker_duration_and_validates_symbols(self):
+        self.data.update(details=["outer", "inner"],
+                         samples=[[0, 1, 0, 0, 0], [1, 1, 0, 0, 0], [2, 2, 1, 0, 1]])
+        self.data["threads"][2][0] = 0
+        out = StringIO()
+        account(self.data, ["outer", "inner"], out)
+        rows = list(csv.DictReader(StringIO(out.getvalue())))
+        self.assertEqual([float(r["fraction"]) for r in rows[:2]], [.5, .5])
+        for query in ([], [""], ["a", "a"], ["[unsampled]"], ["[unmatched]"]):
+            with self.assertRaises(ValueError):
+                account(self.data, query, out)
+        self.data["spans"] = []
+        with self.assertRaisesRegex(ValueError, "no dispatched workers"):
+            account(self.data, ["x"], out)
 
     def test_late_launch_and_combined_service(self):
         cap, gaps, lane_b, pool_b, lane_a, pool_a = self.rows()
