@@ -749,6 +749,19 @@ complete
         self.assertEqual(timer["overlap_s"], 0)
         self.assertNotIn("example", timer)
 
+    def test_cpu_collision_names_both_threads_and_exact_intersection(self):
+        # One run is fully contained inside the other. The first thread
+        # exits after the second one has already left the processor.
+        data = self.decode(self.raw)
+        data["spans"] = [[0, 10, 0, 0, "run", 0], [10, 60, 1, 0, "run", 0],
+                         [20, 35, 0, 0, "run", 0]]
+        with self.assertRaisesRegex(ValueError, "CPU 0 at 20 us") as problem:
+            summarize(data)
+        message = str(problem.exception)
+        self.assertIn("15 us in common", message)
+        self.assertIn("'proof' Checker TID 9 [10, 60)", message)
+        self.assertIn("'proof' Process TID 8 [20, 35)", message)
+
     def test_reject_incomplete_or_ambiguous_capture(self):
         for broken in (self.raw + "PERF_RECORD_LOST 1\n", self.raw.rsplit("8/8", 1)[0],
                        self.raw.replace("8/9       [001] 900.800", "8/9       [000] 900.800"),

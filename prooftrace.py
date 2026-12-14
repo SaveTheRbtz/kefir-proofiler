@@ -532,6 +532,23 @@ def launches(data, physical, shared, first, reader_spans):
     return sorted(rows, key=lambda r: -r["delay_s"])
 
 
+def cpu_conflict(data, cpu, when):
+    """Identify the conflicting claims only on the error path."""
+    claims = []
+    until = data["duration"]
+    for start, end, thread, lane, state, _ in data["spans"]:
+        if lane != cpu or state != "run" or not start <= when < end:
+            continue
+        case, tid, role = data["threads"][thread]
+        name = data["cases"][case][0]
+        claims.append(f"{name!r} {role} TID {tid} [{start}, {end})")
+        until = min(until, end)
+        if len(claims) == 2:
+            break
+    return (f"overlapping threads on one logical CPU {cpu} at {when} us "
+            f"({until - when} us in common) between " + " and ".join(claims))
+
+
 def summarize(data, child_cpu=None, *, gap_slices=None):
     """Integrate switch edges, including time before/after all checkers.
 
@@ -624,7 +641,7 @@ def summarize(data, child_cpu=None, *, gap_slices=None):
         core = physical[c]
         if change == 1:
             if c in running:
-                raise ValueError("overlapping threads on one logical CPU")
+                raise ValueError(cpu_conflict(data, c, t))
             if busy[core] == 0 and t > last[core]:
                 holes.append((t - last[core], last[core], core))
             running.add(c)

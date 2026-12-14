@@ -353,6 +353,18 @@ thread switched out and may include the wait to run after waking. Unseen time
 includes process startup before the reader appears. Recordings without these
 thread roles omit the breakdown.
 
+## Why did Proofiler reject an overlap?
+
+Two threads cannot run simultaneously on the same logical CPU. If a
+recording says they did, Proofiler reports the CPU, both exports and thread
+IDs, and the overlapping time in microseconds from the start of the recording.
+In `[start, end)`, a run ending at the next run’s start is valid.
+
+Inspect the switch and exit records for both threads. On Linux, a final
+switch out can be missing before an exit. Record again if the ordering is
+uncertain. Proofiler leaves both intervals intact and skips the utilization
+report for that recording.
+
 ## Help and privacy
 
 A timeline can contain export names, function names, thread IDs and sampled
