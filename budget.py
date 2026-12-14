@@ -26,19 +26,23 @@ def stack_hits(data, symbols, *, require_matches=False):
         raise ValueError("no sampled symbol matches " + ", ".join(sorted(unseen)))
 
 
-def _fraction_rows(stream, columns):
+def _fraction_rows(stream, columns, *, calls=False):
     reader = csv.reader(stream, strict=True)
     try:
-        header = ["export", *columns]
+        header = ["export", *columns] + (["calls"] if calls else [])
         if next(reader, None) != header:
             raise ValueError("expected CSV header " + ",".join(header))
         seen = False
         for row in reader:
             if len(row) != len(header) or not row[0]:
-                raise ValueError(f"expected an export and {len(columns)} fractions on line {reader.line_num}")
-            parts = tuple(map(float, row[1:]))
+                raise ValueError(f"expected an export and {len(header) - 1} values on line {reader.line_num}")
+            parts = tuple(map(float, row[1:1 + len(columns)]))
             if not all(0 <= f <= 1 for f in parts) or sum(parts) > 1:
                 raise ValueError(f"fractions must be nonnegative and sum to at most one on line {reader.line_num}")
+            if calls:
+                if not row[-1].isascii() or not row[-1].isdecimal():
+                    raise ValueError(f"expected an unsigned 64-bit call count on line {reader.line_num}")
+                parts += (int(row[-1]),)
             seen = True
             yield row[0], parts
     except csv.Error as error:
@@ -74,6 +78,14 @@ def read_worker_shares(stream):
     return dict(shares)
 
 
+def read_worker_calls(stream):
+    """Keep call volume paired with the fraction on that worker."""
+    calls = defaultdict(list)
+    for name, pair in _fraction_rows(stream, ["eligible"], calls=True):
+        calls[name].append(pair)
+    return dict(calls)
+
+
 def _pairings(data, runs, workers, shares):
     # In a team all lanes have the same release delay in the model. Pairing
     # larger service times with larger eligible fractions minimizes both total
@@ -99,14 +111,19 @@ def _pairings(data, runs, workers, shares):
 
 
 def budget(data, target, factor, phases, stream, *, under=None, remaining=None, split=None,
-           worker_shares=None):
+           worker_shares=None, worker_calls=None, idle_cpu=None):
     if not (isfinite(target) and target > 0 and isfinite(factor) and factor >= 1):
         raise ValueError("use positive finite seconds and a finite speedup of at least one")
     n = sum(len(siblings) for _, siblings in data["cores"])
     if not n:
         raise ValueError("no logical CPUs in this timeline")
 
-    if worker_shares is not None and (phases or under or remaining is not None or split is not None):
+    if idle_cpu is not None and (worker_calls is None or not isfinite(idle_cpu) or idle_cpu < 0):
+        raise ValueError("use --idle-cpu with --worker-calls and nonnegative finite CPU seconds")
+    if worker_calls is not None and worker_shares is not None:
+        raise ValueError("choose worker shares or worker calls")
+    if ((worker_shares is not None or worker_calls is not None)
+            and (phases or under or remaining is not None or split is not None)):
         raise ValueError("use worker shares on their own")
 
     # Keep thread *lifetimes* separate even when the OS recycles a TID.
@@ -119,6 +136,9 @@ def budget(data, target, factor, phases, stream, *, under=None, remaining=None, 
     workers = {i for i in runs if data["threads"][i][2] == "Worker"}
     if not workers:
         raise ValueError("no dispatched workers in this timeline")
+
+    if worker_calls is not None:
+        return _costs(data, target, factor, stream, n, runs, workers, first, worker_calls, idle_cpu or 0.)
 
     # Preserve the measured gaps. Removing work changes CPU demand,
     # not the recorded amount of time without a running checker.
@@ -199,10 +219,7 @@ def _project(data, target, factor, out, runs, first, share, n, measured, missing
 
     # Let every export start at time zero. Retain only its delay to the
     # first worker. After any such delay, *all* later teams must still fit.
-    teams = defaultdict(list)
-    for i in workers:
-        teams[data["threads"][i][0]].append(i)
-    delays = {c: min(first[i] for i in team) - data["cases"][c][2] for c, team in teams.items()}
+    teams, delays = _teams(data, workers, first)
     pending = adjustable = 0.
     order = sorted(teams, key=lambda c: (-delays[c], c))
     for delay, group in groupby(order, delays.get):
@@ -216,3 +233,51 @@ def _project(data, target, factor, out, runs, first, share, n, measured, missing
                 adjustable += work
                 row("fixed lane", name, delay, runs[i] - work, work, i)
         row("late teams", " + ".join(names), delay, (pending - adjustable) / n, adjustable / n)
+
+
+def _teams(data, workers, first):
+    teams = defaultdict(list)
+    for i in workers:
+        teams[data["threads"][i][0]].append(i)
+    delays = {c: min(first[i] for i in team) - data["cases"][c][2] for c, team in teams.items()}
+    return teams, delays
+
+
+def _costs(data, target, factor, stream, n, runs, workers, first, counts, idle):
+    """Bound one common incremental cost under every within-team assignment."""
+    eligible = {name: [part for part, _ in pairs] for name, pairs in counts.items()}
+    if any(type(k) is not int or not 0 <= k < 1 << 64 for pairs in counts.values() for _, k in pairs):
+        raise ValueError("expected unsigned 64-bit call counts")
+    # Counts add to the same total in any order. Only the baseline service
+    # needs to be maximized for the pool and for late starts.
+    _, worst = _pairings(data, runs, workers, eligible)[1]
+    teams, delays = _teams(data, workers, first)
+    out = csv.writer(stream, lineterminator="\n")
+    out.writerow(["constraint", "export", "modeled_s", "calls", "ns_per_call"])
+
+    def row(kind, name, elapsed, calls, lanes=1):
+        slack = (target * 1e6 - elapsed) * lanes
+        limit = "impossible" if slack < 0 else ""
+        if slack >= 0 and calls:
+            limit = round(slack * 1000 / calls, 3)
+        out.writerow([kind, name, round(elapsed / 1e6, 6), calls, limit])
+
+    discount = 1 - 1 / factor
+    pending = total = 0
+    order = sorted(teams, key=lambda c: (-delays[c], c))
+    for delay, group in groupby(order, delays.get):
+        names = []
+        for case in group:
+            name = data["cases"][case][0]
+            names.append(name)
+            team = teams[case]
+            pending += sum(runs[i] * (1 - discount * worst[i]) for i in team)
+            longest = max(runs[i] for i in team)
+            # Any measured pair could belong to the longest recorded worker.
+            # The slowest pairing at zero overhead need not stay slowest.
+            for part, calls in counts.get(name, [(0., 0)]):
+                row("fixed lane", name, delay + longest * (1 - discount * part), calls)
+                total += calls
+        row("late teams", " + ".join(names), delay + pending / n, total, n)
+    other = sum(t for i, t in runs.items() if i not in workers)
+    row("capacity", "", (pending + other + idle * 1e6) / n, total, n)

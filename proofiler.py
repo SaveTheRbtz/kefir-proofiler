@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 from account import account
-from budget import budget, read_remaining, read_split, read_worker_shares, stack_hits
+from budget import budget, read_remaining, read_split, read_worker_calls, read_worker_shares, stack_hits
 from prooftrace import render
 
 
@@ -125,6 +125,10 @@ def main():
                        help="apply the factor only to the eligible part of each export's remaining work")
     scope.add_argument("--worker-shares", type=Path, metavar="CSV",
                        help="bound team service and the slowest lane using per-worker eligible fractions")
+    scope.add_argument("--worker-calls", type=Path, metavar="CSV",
+                       help="bound extra nanoseconds per call across unknown worker assignments")
+    model.add_argument("--idle-cpu", type=float, metavar="SECONDS",
+                       help="reserve idle CPU seconds in the --worker-calls capacity calculation")
     pair = commands.add_parser("compare", help="compare two already rendered captures")
     pair.add_argument("left", type=Path, help="before folder")
     pair.add_argument("right", type=Path, help="after folder")
@@ -139,12 +143,13 @@ def main():
             costs = {}
             for name, path, parse in [("remaining", args.remaining, read_remaining),
                                       ("split", args.split, read_split),
+                                      ("worker_calls", args.worker_calls, read_worker_calls),
                                       ("worker_shares", args.worker_shares, read_worker_shares)]:
                 if path:
                     with path.open(encoding="utf-8", newline="") as f:
                         costs[name] = parse(f)
             budget(read_timeline(args.timeline), args.target, args.factor, args.phases, sys.stdout,
-                   under=args.under, **costs)
+                   under=args.under, idle_cpu=args.idle_cpu, **costs)
         elif args.action == "compare":
             compare(args.left, args.right, html=args.html)
             if args.html:

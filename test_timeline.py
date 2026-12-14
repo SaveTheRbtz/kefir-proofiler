@@ -16,7 +16,7 @@ import unittest
 
 from prooftrace import Trace, attach_paths, classify_samples, linux, summarize, wait_reason, windows
 from account import account
-from budget import budget, read_remaining, read_split, read_worker_shares
+from budget import budget, read_remaining, read_split, read_worker_calls, read_worker_shares
 from proofiler import compare, coverage, read_timeline
 from live import decode
 
@@ -233,6 +233,72 @@ class WorkerShares(unittest.TestCase):
         self.data["cases"][1][0] = "a"
         with self.assertRaisesRegex(ValueError, "multiple teams"):
             self.project({"a": [.5] * 4})
+
+
+    def costs(self, text, target=8, **kw):
+        out = StringIO()
+        counts = read_worker_calls(StringIO("export,eligible,calls\n" + text))
+        budget(self.data, target, 4, None, out, worker_calls=counts, **kw)
+        return list(csv.DictReader(StringIO(out.getvalue())))
+
+    def test_cost_handles_new_slowest_worker_and_unmeasured_team(self):
+        rows = self.costs("a,.5,2\na,1,100\na,0,1\n")
+        # The zero-share worker limits baseline time. With a tax the
+        # worker who can speed up the most is the first to miss.
+        a = [r for r in rows if r["constraint"] == "fixed lane" and r["export"] == "a"]
+        self.assertEqual([float(r["modeled_s"]) for r in a], [4.125, 2.25, 6.])
+        self.assertEqual([float(r["ns_per_call"]) for r in a], [1937500000, 57500000, 2000000000])
+        b = next(r for r in rows if r["export"] == "b")
+        self.assertEqual((b["calls"], b["ns_per_call"]), ("0", ""))
+        self.assertEqual(rows[-1]["calls"], "103")
+        self.assertEqual(self.costs("b,1,0\n", target=3)[0]["ns_per_call"], "impossible")
+
+    def test_cost_agrees_with_permutations(self):
+        from itertools import permutations
+        # One second of non-worker service, the second team starts later.
+        self.data["threads"].append([0, 12, "Driver"])
+        self.data["spans"].append([0, 1000000, 4, 2, "run", 0])
+        self.data["spans"][3][:2] = [2000000, 4000000]
+        pairs = [(0., 1), (.4, 80), (.9, 100)]
+        csv_in = "".join(f"a,{p},{n}\n" for p, n in pairs) + "b,0.5,10\n"
+        for reserve in (0, 12, 20):
+            expected = []
+            for order in permutations(pairs):
+                lanes = [(t * (1 - .75 * p), n) for t, (p, n) in zip([3, 1, 5], order)]
+                b = 2 * (1 - .75 * .5)
+                load = sum(t for t, _ in lanes) + b
+                events = sum(n for _, n in lanes) + 10
+                expected.extend((8 - 1 - t) / n for t, n in lanes)
+                expected.extend([(8 - 2 - b) / 10, (4 * (8 - 2) - b) / 10,
+                                 (4 * (8 - 1) - load) / events, (4 * 8 - load - 1 - reserve) / events])
+            rows = self.costs(csv_in, idle_cpu=reserve)
+            got = min(float(r["ns_per_call"]) for r in rows)
+            self.assertAlmostEqual(got, min(expected) * 1e9, delta=.001)
+        self.assertEqual(self.costs(csv_in, idle_cpu=32)[-1]["ns_per_call"], "impossible")
+
+    def test_invalid_calls_and_idle_time(self):
+        for line in ["b,.2,1.5", "b,1,-2", "b,0,1_0", "b,nan,1", "b,1,18446744073709551616",
+                     "b,.1,0\nb,.2,1", "a,.3,1", "unknown,0,0"]:
+            with self.assertRaises(ValueError):
+                self.costs(line)
+        for reserve in (-1, float("inf"), float("nan")):
+            with self.assertRaises(ValueError):
+                self.costs("b,.5,1", idle_cpu=reserve)
+        with self.assertRaises(ValueError):
+            self.project({"b": [1]}, idle_cpu=1)
+
+    def test_cost_cli(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = base64.b64encode(gzip.compress(json.dumps(self.data).encode())).decode()
+            (root / "trace.html").write_text(f'atob("{data}")')
+            text = "b,0.5,10\n"
+            (root / "calls.csv").write_text("export,eligible,calls\n" + text)
+            cmd = [sys.executable, "-B", str(Path(__file__).with_name("proofiler.py")), "budget",
+                   str(root / "trace.html"), "--target", "8", "--factor", "4",
+                   "--worker-calls", str(root / "calls.csv"), "--idle-cpu", "3"]
+            result = subprocess.run(cmd, capture_output=True, check=True, text=True)
+            self.assertEqual(list(csv.DictReader(StringIO(result.stdout))), self.costs(text, idle_cpu=3))
 
 
 class Standalone(unittest.TestCase):

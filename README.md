@@ -287,6 +287,41 @@ in matching the workers. It does not account for sampling error, work moving
 between workers or changes to launch times. Supply one row per worker with
 recorded CPU time on each included export. Omitted exports keep their speed.
 
+### How much overhead fits on each call?
+
+A worker with more calls can become the slowest one after a change.
+Measure the eligible fraction and call count **together** on each worker.
+For example, a call might pass a term to another evaluator and return
+with a result. Count that round trip once. Include calls that did no work.
+
+```csv
+export,eligible,calls
+mathlib,0.8,250000
+mathlib,0.4,12000
+mathlib,0.1,3300
+```
+
+```sh
+python3 proofiler.py budget recordings/before/timeline.html --target 60 --factor 5 --worker-calls calls.csv --idle-cpu 64
+```
+
+Read the smallest **ns_per_call**. It's the most **extra CPU time** each
+call can take at a uniform price while still meeting all three bounds
+for every possible assignment within each team. A blank means that
+constraint has no calls. **impossible** means a possible assignment
+already misses the deadline with free calls.
+
+* **capacity** includes all work and your optional idle time allowance
+  in CPU-seconds across the machine. On eight logical CPUs, 64 CPU-seconds
+  consume eight seconds of wall time. The default is zero.
+* **late teams** counts the work still to come when each team starts.
+* **fixed lane** tries each measured pair on its team's longest worker
+  after the common launch delay. These are alternative cases. Don't sum them.
+
+The estimates assume unchanged call counts and no scheduling changes
+beyond the idle allowance. They can rule out a design. Test a promising
+change with a fresh recording to see whether the schedule actually fits.
+
 ## Compare two checks
 
 Render both complete runs using the same version of Proofiler. Use the same
