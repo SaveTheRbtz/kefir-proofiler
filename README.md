@@ -89,6 +89,25 @@ of `summary.json`. Proofiler shows only the interval from the first to the last
 sample on the same CPU. Blank edges can still contain work. One sample alone
 cannot establish an interval. Try a longer recording in that case.
 
+### See through inlining on Linux
+
+An optimized check can spend time in a helper without making a call to it.
+For a Linux last branch record (LBR) capture, keep the original executable
+with debug information, the recorded `lbr-period.txt` and the files above.
+With `llvm-symbolizer`, `readelf` and GNU `c++filt` on your path, run
+
+```sh
+python3 proofiler.py render recordings/before --inline
+```
+
+Choose **CPU time** for the innermost recorded location and **Enclosing
+function** for the containing machine code. Both views show the same samples.
+Proofiler also expands recorded callers inside the checker. A helper can
+appear in the caller filter even when it has no separate stack frame.
+Unresolved addresses keep their original names. The branch history still
+has a finite depth. Run `render` again without the flag to restore the
+ordinary view.
+
 ## Choose a smaller proof for a quick test
 
 Which exports exercise the code you want to speed up? Use a timeline with CPU

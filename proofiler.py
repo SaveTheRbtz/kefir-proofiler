@@ -9,6 +9,7 @@ import gzip
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 from budget import budget, read_remaining, stack_hits
@@ -102,6 +103,7 @@ def main():
     single = commands.add_parser("render", help="create timeline.html and summary.json in a capture folder")
     single.add_argument("directory", type=Path)
     single.add_argument("--image", type=Path, help="recorded kefir.exe for a live Windows slice")
+    single.add_argument("--inline", action="store_true", help="expand inlined calls in a Linux LBR capture")
     single.add_argument("--json", action="store_true", help="also print the full summary as JSON")
     counts = commands.add_parser("coverage", help="count CPU samples by export and symbol as CSV")
     counts.add_argument("timeline", type=Path, help="rendered timeline.html")
@@ -135,14 +137,14 @@ def main():
             if args.html:
                 print("Open", args.html.resolve().as_uri())
         else:
-            stats = render(args.directory, image=args.image)
+            stats = render(args.directory, image=args.image, inline=args.inline)
             if args.json:
                 print(json.dumps(stats, indent=2))
             else:
                 print(f'{stats["cases"]} {"export" if stats["cases"] == 1 else "exports"}, {stats["wall_s"]:.3f} seconds, '
                       f'{len(stats["by_cpu_s"])} logical CPUs')
                 print("Open", (args.directory / "timeline.html").resolve().as_uri())
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 
 

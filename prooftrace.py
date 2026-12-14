@@ -179,7 +179,7 @@ def records(lines):
         if line.startswith("\t"):
             frame = line.split(None, 1)
             if event and len(frame) == 2:
-                event[-1].append(frame[1].strip())
+                event[-1].append((frame[0], frame[1].strip()))
             continue
         if match := HEADER.match(line):
             if event:
@@ -190,13 +190,16 @@ def records(lines):
         yield event
 
 
-def linux(trace, start, lines):
+def linux(trace, start, lines, *, inlines=None):
     origin = round(start * 1e9)
     # All lifecycle and switch events are on CLOCK_MONOTONIC. FORK runs
     # on the parent CPU, which need not be the child's first CPU.
     active, stopped, stack = {}, {}, {}
-    for pid, tid, cpu, stamp, event, frames in records(lines):
+    for pid, tid, cpu, stamp, event, raw in records(lines):
         if pid not in trace.index:
+            continue
+        if inlines and event.startswith("PERF_RECORD_MMAP"):
+            inlines.mapping(pid, event)
             continue
         t = round((stamp - origin) / 1000)
         key = pid, tid
@@ -225,8 +228,11 @@ def linux(trace, start, lines):
             trace.cycle_period = period
             # Keep an unresolved leaf in the denominator, even when perf
             # resolved one of the callers. Return sites are already adjusted.
-            frames = [OFFSET.sub("", f) for f in frames]
+            frames = [OFFSET.sub("", name) for _, name in raw]
             trace.sample(i, t, cpu, frames[:1])
+            if inlines:
+                inlines.stack(pid, raw, frames)
+                continue
             callers = [f for f in frames[1:] if "kefir::" in f]
             if callers:
                 trace.call_path(t, i, cpu, callers)
@@ -247,10 +253,10 @@ def linux(trace, start, lines):
         elif event.startswith("mem_load_retired.l3_miss"):
             raise ValueError(f"unrecognized load sample {event}")
         elif event.startswith("context-switches"):
-            frames = [OFFSET.sub("", f) for f in frames]
+            frames = [OFFSET.sub("", name) for _, name in raw]
             stack[i] = (cpu, frames)
         elif event.startswith("cpu-clock"):
-            trace.sample(i, t, cpu, [OFFSET.sub("", f) for f in frames])
+            trace.sample(i, t, cpu, [OFFSET.sub("", name) for _, name in raw])
         elif event.startswith("PERF_RECORD_SWITCH IN"):
             if i not in stopped:
                 trace.errors["unmatched switch in"] += 1
@@ -273,12 +279,14 @@ def linux(trace, start, lines):
                 stopped[i] = t, "ready", "Preempted"
             else:
                 stopped[i] = t, *wait_reason(frames if where == cpu else [])
+    if inlines:
+        inlines.expand(trace)
     if any(r.get("attempts") for r in trace.cases):
         attempts(trace, origin)
     return trace
 
 
-def read_linux(directory):
+def read_linux(directory, *, inline=False):
     report = json.loads((directory / "arena.json").read_text())
     if "checker_path" in report:
         if digest(Path(report["checker_path"])) != report["checker_sha256"]:
@@ -287,11 +295,19 @@ def read_linux(directory):
     trace = Trace(report, cores, "Linux perf")
     command = [
         "perf", "script", "--ns", "--show-switch-events", "--show-task-events",
-        "--show-lost-events", "--no-inline", "-F", "pid,tid,cpu,time,period,event,ip,sym,symoff",
+        "--show-lost-events", "--no-inline",
+        "-F", "pid,tid,cpu,time,period,event,ip,sym,symoff",
         "-i", str(directory / "perf.data"),
     ]
+    inlines = None
+    if inline:
+        from inline import Inlines
+        if "checker_path" not in report:
+            raise ValueError("--inline needs the original checker path")
+        inlines = Inlines(Path(report["checker_path"]))
+        command.append("--show-mmap-events")
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, errors="replace") as proc:
-        linux(trace, report["monotonic_start"], proc.stdout)
+        linux(trace, report["monotonic_start"], proc.stdout, inlines=inlines)
     if proc.returncode:
         raise ValueError(f"perf script exited with {proc.returncode}")
     requested = directory / "lbr-period.txt"
@@ -741,7 +757,9 @@ def attach_paths(data, paths):
     return dict(matched=len(paths), samples=len(data["samples"]), callers=dict(hits.most_common()))
 
 
-def render(directory, *, image=None):
+def render(directory, *, image=None, inline=False):
+    if inline and not (directory / "lbr-period.txt").is_file():
+        raise ValueError("--inline requires a Linux LBR capture")
     if (directory / "slice.json").exists():
         from live import read_slice
         trace = read_slice(directory, image)
@@ -751,7 +769,7 @@ def render(directory, *, image=None):
         with (directory / "switches.txt").open() as raw:
             trace = windows(json.loads((directory / "windows.json").read_text()), raw)
     else:
-        trace = read_linux(directory)
+        trace = read_linux(directory, inline=inline)
     data = trace.data()
     data["gap_slices"] = []
     summary = summarize(data, trace.cpu_seconds, gap_slices=data["gap_slices"])
