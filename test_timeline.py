@@ -15,8 +15,64 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from prooftrace import Trace, attach_paths, classify_samples, linux, summarize, wait_reason, windows
+from budget import budget
 from proofiler import compare, coverage, read_timeline
 from live import decode
+
+
+class TimeBudget(unittest.TestCase):
+    def setUp(self):
+        # The two exports launch workers 1s and 2s after their processes.
+        # Both workers receive 2s of CPU. Their raw TIDs happen to agree.
+        self.data = dict(cores=[["one", [0, 1]]], duration=6_000_000,
+                         cases=[["a", 7, 0], ["b", 8, 1_000_000]],
+                         threads=[[0, 7, "Checker"], [0, 9, "Worker"], [1, 9, "Worker"]],
+                         spans=[[0, 1_000_000, 0, 0, "run", 0],
+                                [1_000_000, 3_000_000, 1, 0, "run", 0],
+                                [3_000_000, 5_000_000, 2, 1, "run", 0],
+                                [5_000_000, 6_000_000, 0, 1, "sync", 0]],
+                         samples=[])
+
+    def rows(self, target=3, factor=2, phases=None):
+        out = StringIO()
+        budget(self.data, target, factor, phases, out)
+        return list(csv.DictReader(StringIO(out.getvalue())))
+
+    def test_late_launch_and_combined_service(self):
+        cap, gaps, lane_b, pool_b, lane_a, pool_a = self.rows()
+        self.assertEqual(float(cap["modeled_s"]), 1.5)
+        self.assertEqual(float(gaps["modeled_s"]), 5)
+        self.assertEqual(gaps["required_factor"], "impossible")
+        self.assertEqual([r["export"] for r in (lane_b, pool_b, lane_a, pool_a)], ["b", "b", "a", "a"])
+        self.assertEqual(float(lane_b["required_factor"]), 2)
+        self.assertEqual(float(pool_b["modeled_s"]), 2.5)
+        self.assertEqual(float(pool_a["modeled_s"]), 2)
+        self.data["cases"][1][2] = 2_000_000
+        together = self.rows()
+        self.assertEqual(len(together), 5)
+        self.assertEqual(together[-1]["export"], "a + b")
+        self.assertEqual(float(together[-1]["eligible_s"]), 2)
+
+    def test_sample_shares_are_worker_local(self):
+        self.data["samples"] = [[1_100_000, 1, 0, "Infer"], [1_200_000, 1, 0, "Compare"]]
+        cap, _, b, _, a, _ = self.rows(phases=["Infer"])
+        self.assertEqual(float(cap["unsampled_worker_cpu_s"]), 2)
+        self.assertEqual(float(cap["eligible_s"]), .5)
+        self.assertEqual(float(a["modeled_s"]), 2.5)
+        self.assertEqual(float(b["modeled_s"]), 4)
+        self.assertEqual(b["required_factor"], "impossible")
+        with self.assertRaisesRegex(ValueError, "choose phases"):
+            self.rows(phases=["typo"])
+
+    def test_missing_data_and_invalid_limits(self):
+        with self.assertRaisesRegex(ValueError, "no CPU samples"):
+            self.rows(phases=["Infer"])
+        for target, factor in [(0, 1), (float("nan"), 1), (1, .99), (1, float("inf"))]:
+            with self.assertRaisesRegex(ValueError, "finite"):
+                self.rows(target, factor)
+        self.data["spans"] = self.data["spans"][:1]
+        with self.assertRaisesRegex(ValueError, "workers"):
+            self.rows()
 
 
 class Standalone(unittest.TestCase):

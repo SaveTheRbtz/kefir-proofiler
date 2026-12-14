@@ -105,6 +105,43 @@ first test. Also try a proof where the share is different.
   Missing or truncated calls can hide matches. A sample count measures where
   work showed up. Use repeated full checks to measure time saved.
 
+## Could faster workers meet a deadline?
+
+Start with a complete timeline that has proof workers. Try a fourfold speedup
+and a 60-second target for the whole run.
+
+```sh
+python3 proofiler.py budget recordings/before/timeline.html --target 60 --factor 4 > budget.csv
+```
+
+Read **modeled_s** for the time implied by each constraint. **required_factor**
+is the break-even worker speedup at your target. A strict deadline needs a
+margin. `impossible` means the time outside those workers already uses the
+budget under that assumption. Read the largest applicable time. The rows
+describe overlapping constraints, so adding them double-counts work.
+
+| Constraint | What stays fixed? |
+| --- | --- |
+| capacity | All CPU work outside the workers. Let every logical CPU stay busy. |
+| same gaps | Also keep the original total unused CPU time. |
+| late teams | Start every export at zero. Keep the delay from its start to its first worker dispatch. This team and every team released later must fit after that delay, even with perfect balancing. |
+| fixed lane | Keep that launch delay and the work assigned to one worker. The thread column is the recording’s thread index. |
+
+For example, if a team first ran after 38 seconds and a worker used 69 CPU-seconds,
+that lane needs at least 55.25 seconds from the start at 4× speed. A change that
+starts checking sooner or redistributes work can move this constraint.
+
+For a partial rewrite, add `--phases Evaluate Infer Compare Reduce Kernel`.
+This estimates the eligible fraction separately on each worker from the phase
+of each sampled location. A sample counts once. Inlining, throttling and sparse
+samples can distort the estimate. Workers without samples keep their full cost.
+The last column repeats their total CPU-seconds across the run.
+
+Each row uses `delay_s + fixed_s + eligible_s / factor`. The pool rows divide
+CPU work by the logical CPU count. The model keeps the cost of other work
+constant and assumes no new overhead. Use it to choose a change to test.
+Measure actual speedups in separate, repeated checks without tracing.
+
 ## Compare two checks
 
 Render both complete runs using the same version of Proofiler. Use the same

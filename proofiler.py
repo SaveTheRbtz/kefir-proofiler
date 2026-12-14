@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import sys
 
+from budget import budget
 from prooftrace import render
 
 
@@ -115,6 +116,11 @@ def main():
     counts = commands.add_parser("coverage", help="count CPU samples by export and symbol as CSV")
     counts.add_argument("timeline", type=Path, help="rendered timeline.html")
     counts.add_argument("symbols", nargs="+", help="case-sensitive fragments of function names")
+    model = commands.add_parser("budget", help="test whether faster workers could reach a time goal")
+    model.add_argument("timeline", type=Path, help="rendered timeline.html")
+    model.add_argument("--target", type=float, required=True, help="target seconds for the full recording")
+    model.add_argument("--factor", type=float, required=True, help="proposed worker speedup")
+    model.add_argument("--phases", nargs="+", help="estimate eligible work from these sampled phases")
     pair = commands.add_parser("compare", help="compare two already rendered captures")
     pair.add_argument("left", type=Path, help="before folder")
     pair.add_argument("right", type=Path, help="after folder")
@@ -123,6 +129,8 @@ def main():
     try:
         if args.action == "coverage":
             coverage(args.timeline, args.symbols, sys.stdout)
+        elif args.action == "budget":
+            budget(read_timeline(args.timeline), args.target, args.factor, args.phases, sys.stdout)
         elif args.action == "compare":
             compare(args.left, args.right, html=args.html)
             if args.html:
