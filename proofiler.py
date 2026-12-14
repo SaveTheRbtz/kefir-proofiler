@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 
-from budget import budget
+from budget import budget, stack_hits
 from prooftrace import render
 
 
@@ -25,24 +25,14 @@ def read_timeline(timeline):
 
 def coverage(timeline, symbols, stream):
     """Count CPU samples touching each requested region, once per sample."""
-    if not symbols or len(set(symbols)) != len(symbols) or not all(symbols):
-        raise ValueError("choose distinct, nonempty symbol fragments")
     data = read_timeline(timeline)
-    if not data["samples"]:
-        raise ValueError("this timeline has no CPU samples")
-    # A sample may hit a site and several of its callers, even recursively.
-    matches = [{f"hit:{s}" for s in symbols if s in name} for name in data["details"]]
     cases = [Counter() for _ in data["cases"]]
     total = Counter()
-    for point in data["samples"]:
+    for point, hits in zip(data["samples"], stack_hits(data, symbols), strict=True):
         row = cases[data["threads"][point[1]][0]]
-        callers = point[6] if len(point) > 6 else ()
-        hits = matches[point[4]].copy()
-        for site in callers:
-            hits.update(matches[site])
-        row.update(hits)
+        row.update(f"hit:{s}" for s in hits)
         row["samples"] += 1
-        row["with_callers"] += bool(callers)
+        row["with_callers"] += len(point) > 6 and bool(point[6])
         row["any"] += bool(hits)
         row["overlap"] += len(hits) > 1
     for row in cases:
@@ -120,7 +110,9 @@ def main():
     model.add_argument("timeline", type=Path, help="rendered timeline.html")
     model.add_argument("--target", type=float, required=True, help="target seconds for the full recording")
     model.add_argument("--factor", type=float, required=True, help="proposed worker speedup")
-    model.add_argument("--phases", nargs="+", help="estimate eligible work from these sampled phases")
+    scope = model.add_mutually_exclusive_group()
+    scope.add_argument("--phases", nargs="+", help="estimate eligible work from these sampled phases")
+    scope.add_argument("--under", nargs="+", help="match functions or their callers by name fragment")
     pair = commands.add_parser("compare", help="compare two already rendered captures")
     pair.add_argument("left", type=Path, help="before folder")
     pair.add_argument("right", type=Path, help="after folder")
@@ -130,7 +122,8 @@ def main():
         if args.action == "coverage":
             coverage(args.timeline, args.symbols, sys.stdout)
         elif args.action == "budget":
-            budget(read_timeline(args.timeline), args.target, args.factor, args.phases, sys.stdout)
+            budget(read_timeline(args.timeline), args.target, args.factor, args.phases, sys.stdout,
+                   under=args.under)
         elif args.action == "compare":
             compare(args.left, args.right, html=args.html)
             if args.html:

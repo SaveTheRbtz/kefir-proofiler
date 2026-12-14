@@ -137,6 +137,18 @@ of each sampled location. A sample counts once. Inlining, throttling and sparse
 samples can distort the estimate. Workers without samples keep their full cost.
 The last column repeats their total CPU-seconds across the run.
 
+To model a change that replaces a function **and the work it calls**, try
+
+```sh
+python3 proofiler.py budget recordings/before/timeline.html --target 60 --factor 4 --under check_expr defeq_with
+```
+
+This includes time in other functions while checking an expression or testing
+equality. If one calls the other, the sample counts once. Names match the
+same way as in `coverage`. Check **with_callers** there first. Truncated
+stacks can hide work. Use `--phases` instead if the calls would still have
+to run at their original speed.
+
 Each row uses `delay_s + fixed_s + eligible_s / factor`. The pool rows divide
 CPU work by the logical CPU count. The model keeps the cost of other work
 constant and assumes no new overhead. Use it to choose a change to test.

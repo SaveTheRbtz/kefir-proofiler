@@ -33,9 +33,9 @@ class TimeBudget(unittest.TestCase):
                                 [5_000_000, 6_000_000, 0, 1, "sync", 0]],
                          samples=[])
 
-    def rows(self, target=3, factor=2, phases=None):
+    def rows(self, target=3, factor=2, phases=None, under=None):
         out = StringIO()
-        budget(self.data, target, factor, phases, out)
+        budget(self.data, target, factor, phases, out, under=under)
         return list(csv.DictReader(StringIO(out.getvalue())))
 
     def test_late_launch_and_combined_service(self):
@@ -64,7 +64,26 @@ class TimeBudget(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "choose phases"):
             self.rows(phases=["typo"])
 
+    def test_overlapping_call_paths_are_one_unit_of_work(self):
+        self.data["details"] = ["a::check", "b::infer", "other", "unused"]
+        self.data["samples"] = [
+            [100, 0, 0, "Infer", 1, "full"],
+            [1_100_000, 1, 0, "Infer", 1, "full", [0, 0, 1]],
+            [1_200_000, 1, 0, "Infer", 2, "full"],
+            [3_100_000, 2, 0, "Compare", 2, "full", [0]]]
+        cap, _, b, _, a, _ = self.rows(under=["::check", "infer"])
+        self.assertEqual(float(cap["eligible_s"]), 1.5)
+        self.assertEqual(float(b["modeled_s"]), 3)
+        self.assertEqual(float(a["modeled_s"]), 2.5)
+        self.assertEqual(float(self.rows(under=["infer"])[0]["eligible_s"]), .5)
+        with self.assertRaisesRegex(ValueError, "unused"):
+            self.rows(under=["infer", "unused"])
+        with self.assertRaisesRegex(ValueError, "phases or call paths"):
+            self.rows(phases=["Infer"], under=["infer"])
+
     def test_missing_data_and_invalid_limits(self):
+        with self.assertRaisesRegex(ValueError, "no CPU samples"):
+            self.rows(under=["infer"])
         with self.assertRaisesRegex(ValueError, "no CPU samples"):
             self.rows(phases=["Infer"])
         for target, factor in [(0, 1), (float("nan"), 1), (1, .99), (1, float("inf"))]:
@@ -99,6 +118,9 @@ class Standalone(unittest.TestCase):
             ])
             with self.assertRaisesRegex(ValueError, "distinct"):
                 coverage(path, ["check", "check"], stream)
+            empty = StringIO()
+            coverage(path, ["unknown"], empty)
+            self.assertEqual(list(csv.reader(StringIO(empty.getvalue())))[1][-1], "0")
             path.write_text("unrelated file")
             with self.assertRaisesRegex(ValueError, "timeline"):
                 coverage(path, ["check"], stream)

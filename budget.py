@@ -6,7 +6,27 @@ from itertools import groupby
 from math import isfinite
 
 
-def budget(data, target, factor, phases, stream):
+def stack_hits(data, symbols, *, require_matches=False):
+    """Yield the set of fragments seen on each sample's visible call path."""
+    if not symbols or len(set(symbols)) != len(symbols) or not all(symbols):
+        raise ValueError("choose distinct, nonempty symbol fragments")
+    if not data["samples"]:
+        raise ValueError("this timeline has no CPU samples")
+    matches = [{s for s in symbols if s in name} for name in data["details"]]
+    unseen = set(symbols) if require_matches else set()
+    for point in data["samples"]:
+        hits = matches[point[4]].copy()
+        if len(point) > 6:
+            for site in point[6]:
+                hits.update(matches[site])
+        if unseen:
+            unseen.difference_update(hits)
+        yield hits
+    if unseen:
+        raise ValueError("no sampled symbol matches " + ", ".join(sorted(unseen)))
+
+
+def budget(data, target, factor, phases, stream, *, under=None):
     if not (isfinite(target) and target > 0 and isfinite(factor) and factor >= 1):
         raise ValueError("use positive finite seconds and a finite speedup of at least one")
     n = sum(len(siblings) for _, siblings in data["cores"])
@@ -24,19 +44,27 @@ def budget(data, target, factor, phases, stream):
     if not workers:
         raise ValueError("no dispatched workers in this timeline")
 
-    # In a partial rewrite, use the *exclusive* phase mix on each worker.
+    # Count each sample once even for overlapping or recursive calls.
     # Give no saving to a worker without samples. Report its full service.
     share = dict.fromkeys(workers, 1.)
     missing = 0
-    if phases:
-        available = {point[3] for point in data["samples"]}
-        if not available:
-            raise ValueError("no CPU samples for a phase estimate")
-        if set(phases) - available:
-            raise ValueError("choose phases from " + ", ".join(sorted(available)))
+    if phases or under:
+        points = data["samples"]
+        if under:
+            if phases:
+                raise ValueError("choose phases or call paths")
+            selected = map(bool, stack_hits(data, under, require_matches=True))
+        else:
+            available = {point[3] for point in points}
+            if not available:
+                raise ValueError("no CPU samples for a phase estimate")
+            if set(phases) - available:
+                raise ValueError("choose phases from " + ", ".join(sorted(available)))
+            selected = (point[3] in phases for point in points)
         hits, totals = Counter(), Counter()
-        for _, i, _, phase, *_ in data["samples"]:
-            hits[i] += phase in phases
+        for point, hit in zip(points, selected, strict=True):
+            i = point[1]
+            hits[i] += hit
             totals[i] += 1
         for i in workers:
             share[i] = hits[i] / totals[i] if totals[i] else 0.
@@ -53,7 +81,8 @@ def budget(data, target, factor, phases, stream):
         needed = "impossible" if slack <= 0 else round(max(1., eligible / slack), 4)
         seconds = [round(t / 1e6, 6) for t in (delay, fixed, eligible)]
         finish = (delay + fixed + eligible / factor) / 1e6
-        out.writerow([kind, export, thread, *seconds, needed, round(finish, 6), missing / 1e6 if phases else ""])
+        out.writerow([kind, export, thread, *seconds, needed, round(finish, 6),
+                      missing / 1e6 if phases or under else ""])
 
     total = sum(runs.values())
     eligible = sum(runs[i] * share[i] for i in workers)
