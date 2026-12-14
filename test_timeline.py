@@ -770,6 +770,42 @@ complete
             with self.assertRaises(ValueError):
                 summarize(self.decode(broken))
 
+    def test_exit_cannot_extend_run_across_a_filtered_dispatch(self):
+        # Both witnesses round to the exit's display timestamp. Neither
+        # the PID filter nor output rounding should hide the missing switch.
+        exit_event = "      8/9       [001] 900.800000000: PERF_RECORD_EXIT"
+        other = ("     77/78      [001] 900.799999800: PERF_RECORD_SWITCH IN\n"
+                 "     77/78      [001] 900.799999950: PERF_RECORD_SWITCH OUT\n")
+        with self.assertRaisesRegex(ValueError, "logical CPU 1") as problem:
+            self.decode(self.raw.replace(exit_event, other + exit_event))
+        message = str(problem.exception)
+        self.assertIn("'proof' Checker TID 9", message)
+        self.assertIn("TID 78 dispatched at 799999800 ns", message)
+        self.assertIn("EXIT at 800000000 ns", message)
+
+    def test_exit_may_coincide_with_next_dispatch(self):
+        exit_event = "      8/9       [001] 900.800000000: PERF_RECORD_EXIT"
+        other = "     77/78      [001] 900.800000000: PERF_RECORD_SWITCH IN\n"
+        self.assertEqual(self.decode(self.raw.replace(exit_event, other + exit_event)),
+                         self.decode(self.raw))
+
+    def test_report_first_of_two_intervening_dispatches_before_exit(self):
+        other = """\
+      8/8       [001] 900.500000000: PERF_RECORD_SWITCH IN
+      8/8       [001] 900.600000000: PERF_RECORD_SWITCH OUT preempt
+     77/78      [001] 900.610000000: PERF_RECORD_SWITCH IN
+     77/78      [001] 900.650000000: PERF_RECORD_SWITCH OUT
+"""
+        exit_event = "      8/9       [001] 900.800000000: PERF_RECORD_EXIT"
+        with self.assertRaisesRegex(ValueError, "TID 8 dispatched at 500000000 ns"):
+            self.decode(self.raw.replace(exit_event, other + exit_event))
+
+    def test_exit_subject_must_match_live_thread(self):
+        for event in (self.raw.replace("EXIT(8:9)", "EXIT(8:8)"),
+                      self.raw.replace("8/9       [001] 900.800", "7/6       [001] 900.800")):
+            with self.assertRaisesRegex(ValueError, "ambiguous perf EXIT"):
+                self.decode(event)
+
     def test_windows_wakeup_separates_ready_delay(self):
         info = dict(name="proof", checker_sha256="image", target=[30, 100, 1100], switches=3)
         raw = """\

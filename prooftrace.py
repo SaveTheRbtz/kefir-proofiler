@@ -164,6 +164,7 @@ def attempts(trace, origin):
 
 HEADER = re.compile(r"^\s*(\d+)/\s*(\d+)\s+\[(\d+)\]\s+(\d+)\.(\d{9}):\s+(.*)")
 FORK = re.compile(r"PERF_RECORD_FORK\((\d+):(\d+)\):\((\d+):(\d+)\)")
+EXIT = re.compile(r"PERF_RECORD_EXIT\((\d+):(\d+)\)")
 LOAD = re.compile(r"mem_load_retired\.l3_miss/period=(\d+),call-graph=no/upp:"
                   r"\s+[0-9a-fA-F]+(?:\s+(.+))?")
 LBR = re.compile(r"cycles/period=(\d+),call-graph=lbr/uH?:")
@@ -195,17 +196,30 @@ def linux(trace, start, lines, *, inlines=None):
     # All lifecycle and switch events are on CLOCK_MONOTONIC. FORK runs
     # on the parent CPU, which need not be the child's first CPU.
     active, stopped, stack = {}, {}, {}
+    owners, interrupted = {}, {}
     for pid, tid, cpu, stamp, event, raw in records(lines):
+        key = pid, tid
+        # A per-task EXIT records lifetime and can trail the last switch.
+        # Keep the first contrary dispatch, even from a filtered-out task.
+        # Compare at the raw clock's resolution before rounding for display.
+        if event.startswith(("PERF_RECORD_SWITCH IN", "PERF_RECORD_COMM exec:")):
+            if cpu in owners:
+                interrupted.setdefault(owners[cpu], (stamp, pid, tid))
+        if target := EXIT.match(event):
+            subject = tuple(map(int, target.groups()))
+            if subject != key and (subject in trace.live or key in trace.live):
+                raise ValueError(f"ambiguous perf EXIT at {stamp - origin} ns: "
+                                 f"header {pid}/{tid}, subject {subject[0]}/{subject[1]}")
         if pid not in trace.index:
             continue
         if inlines and event.startswith("PERF_RECORD_MMAP"):
             inlines.mapping(pid, event)
             continue
         t = round((stamp - origin) / 1000)
-        key = pid, tid
         if event.startswith("PERF_RECORD_COMM exec:"):
             i = trace.thread(pid, tid, "Process")
-            active[i] = t, cpu
+            active[i] = stamp, cpu
+            owners[cpu] = i
             continue
         if fork := FORK.match(event):
             proc, child, _, parent = map(int, fork.groups())
@@ -263,15 +277,32 @@ def linux(trace, start, lines, *, inlines=None):
                 continue
             off, reason, site = stopped.pop(i)
             trace.span(i, off, t, -1, reason, site)
-            active[i] = t, cpu
+            active[i] = stamp, cpu
+            owners[cpu] = i
         elif event.startswith(("PERF_RECORD_SWITCH OUT", "PERF_RECORD_EXIT")):
             if i not in active:
                 trace.errors["unmatched switch out"] += 1
                 continue
             on, previous = active.pop(i)
+            if owners.get(previous) == i:
+                del owners[previous]
             if previous != cpu:
                 trace.errors["CPU changed without a switch"] += 1
-            trace.span(i, on, t, cpu)
+            if conflict := interrupted.pop(i, None):
+                at, other_pid, other_tid = conflict
+                if at < stamp:
+                    case, _, role = trace.threads[i]
+                    name = trace.cases[case]["name"]
+                    other = (trace.cases[trace.index[other_pid]]["name"]
+                             if other_pid in trace.index else "outside checker set")
+                    end = "EXIT" if event.startswith("PERF_RECORD_EXIT") else "SWITCH OUT"
+                    raise ValueError(
+                        f"overlapping threads on one logical CPU {previous}: "
+                        f"{name!r} {role} TID {tid} started at {on - origin} ns, "
+                        f"but {other!r} TID {other_tid} dispatched at {at - origin} ns "
+                        f"before {end} at {stamp - origin} ns for TID {tid}. "
+                        "No intervening SWITCH OUT was recorded. Re-record the trace.")
+            trace.span(i, round((on - origin) / 1000), t, cpu)
             where, frames = stack.pop(i, (None, []))
             if event.startswith("PERF_RECORD_EXIT"):
                 del trace.live[key]

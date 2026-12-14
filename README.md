@@ -355,15 +355,21 @@ thread roles omit the breakdown.
 
 ## Why did Proofiler reject an overlap?
 
-Two threads cannot run simultaneously on the same logical CPU. If a
-recording says they did, Proofiler reports the CPU, both exports and thread
-IDs, and the overlapping time in microseconds from the start of the recording.
-In `[start, end)`, a run ending at the next run’s start is valid.
+Two threads cannot run simultaneously on the same logical CPU. A run can
+end exactly when the next begins. If the intervals overlap, Proofiler skips
+the utilization report and identifies the CPU and both thread IDs.
 
-Inspect the switch and exit records for both threads. On Linux, a final
-switch out can be missing before an exit. Record again if the ordering is
-uncertain. Proofiler leaves both intervals intact and skips the utilization
-report for that recording.
+On Linux, a thread can disappear from the switch records before perf
+reports its exit. If another task starts on the same CPU in between,
+the exit time cannot tell us when the thread last ran. Even a task outside
+the checker can reveal this gap. The Linux reader reports the original
+dispatch, the first conflicting dispatch and the closing record in
+nanoseconds from the start of the recording. Other timeline checks use
+microseconds.
+
+Record again if a switch is missing. Ending the first run at the second
+thread’s dispatch would assign all the intervening time to the first
+thread, even if another task ran in that interval.
 
 ## Help and privacy
 
