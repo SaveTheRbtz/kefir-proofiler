@@ -336,6 +336,23 @@ Open **`comparison.html`** and follow a gap link to jump to that interval in
 either recording. Keep the two recording folders in place so the links work.
 Use repeated runs with recording turned off to measure a speedup.
 
+### Why did a proof team start late?
+
+On Linux, follow a link under **Longest starts to first worker**. Each window
+runs from the start of an export to its first worker on CPU. Compare the same
+export in both recordings. More **ready** time means the reader spent longer
+waiting to run after preemption. A longer **run** with similar ready time calls
+for a different check. Compare instructions and how long another recorded thread
+ran on a sibling of the same physical core. Shared time is part of run time.
+Overlap alone cannot establish contention.
+
+In `summary.json`, `launches` lists every export with one visible reader
+before its first worker. Run, ready, I/O, synchronization, other waits including
+startup, and unseen time add up to the delay. Wait labels describe where the
+thread switched out and may include the wait to run after waking. Unseen time
+includes process startup before the reader appears. Recordings without these
+thread roles omit the breakdown.
+
 ## Help and privacy
 
 A timeline can contain export names, function names, thread IDs and sampled

@@ -39,6 +39,13 @@ def panel(label, href, stats, scale):
                    window(row, f'{name} at {row["start_s"]:.3f} s') + '</p>')
     if not stats["largest_shortfalls"]:
         out.append("<p>No unfilled gap</p>")
+    if stats.get("launches"):
+        out.append("<h3>Longest starts to first worker</h3>")
+        for row in stats["launches"][:3]:
+            out.append(f'<p>{row["delay_s"]:.3f} s · ' + window(row, row["name"]) +
+                       f'<br>Reader ran {row["run_s"]:.3f} s '
+                       f'({row["shared_s"]:.3f} s sharing a core) · '
+                       f'ready {row["ready_s"]:.3f} s</p>')
     tails = [t for t in stats.get("worker_tails", []) if t["shortfall_share_s"] > 0]
     if tails:
         out.append("<h3>Last workers by share of shortfall</h3>")

@@ -359,16 +359,28 @@ def shortfalls(data, windows):
     """Find the work still running in the biggest gaps across all checkers."""
     spans = data["spans"]
     samples = data["samples"]
+    # The selected gaps are disjoint. A long-running thread can span
+    # more than one. Walk the sorted spans once and clip it to each gap
+    # in turn, preserving first-seen order on ties.
+    selected = sorted(windows, reverse=True)[:12]
+    pending = sorted(selected, key=lambda row: row[1])
+    services = {start: Counter() for _, start, _ in selected}
+    first = 0
+    for a, b, i, _, state, _ in spans:
+        if state != "run":
+            continue
+        while first < len(pending) and pending[first][2] <= a:
+            first += 1
+        if first == len(pending):
+            break
+        j = first
+        while j < len(pending) and pending[j][1] < b:
+            _, start, end = pending[j]
+            services[start][i] += min(b, end) - max(a, start)
+            j += 1
     result = []
-    for loss, start, end in sorted(windows, reverse=True)[:12]:
-        # A long run slice can start before the window, including on a
-        # different CPU from the switch that opened the gap.
-        service = Counter()
-        for a, b, i, _, state, _ in spans:
-            if a >= end:
-                break
-            if state == "run" and b > start:
-                service[i] += min(b, end) - max(a, start)
+    for loss, start, end in selected:
+        service = services[start]
         threads = []
         for i, dt in service.most_common(3):
             case, tid, role = data["threads"][i]
@@ -480,6 +492,46 @@ def wait_overlap(data, gaps):
     return dict(combined_s=combined / 1e6, groups=rows)
 
 
+def launches(data, physical, shared, first, reader_spans):
+    """Partition elapsed time up to the first worker dispatch, once per export."""
+    clocks, readers = defaultdict(Counter), defaultdict(set)
+    for a, b, i, cpu, state, _ in reader_spans:
+        case = data["threads"][i][0]
+        if case not in first:
+            continue
+        a, b = max(a, data["cases"][case][2]), min(b, first[case])
+        if a >= b:
+            continue
+        readers[case].add(i)
+        clock = clocks[case]
+        clock[state] += b - a
+        if state == "run":
+            # Core occupancy >= 2 already includes this thread. Even
+            # on wider SMT, charge at most one sibling per running instant.
+            for x, y in dispatches(shared[physical[cpu]], a, b):
+                clock["shared"] += y - x
+
+    rows = []
+    for case, times in clocks.items():
+        # A single timeline cannot partition concurrent reader lifetimes.
+        if len(readers[case]) != 1:
+            continue
+        name, _, start, *_ = data["cases"][case]
+        end = first[case]
+        shared_us = times.pop("shared", 0)
+        unseen = end - start - times.total()
+        if unseen < 0 or shared_us > times["run"]:
+            raise ValueError("overlapping reader times")
+        rows.append(dict(name=name, start_s=start / 1e6, end_s=end / 1e6,
+                         delay_s=(end - start) / 1e6, run_s=times["run"] / 1e6,
+                         shared_s=shared_us / 1e6, ready_s=times["ready"] / 1e6,
+                         io_s=times["io"] / 1e6, sync_s=times["sync"] / 1e6,
+                         other_s=(times.total() - sum(times[k] for k in
+                                  ("run", "ready", "io", "sync"))) / 1e6,
+                         unseen_s=unseen / 1e6))
+    return sorted(rows, key=lambda r: -r["delay_s"])
+
+
 def summarize(data, child_cpu=None, *, gap_slices=None):
     """Integrate switch edges, including time before/after all checkers.
 
@@ -491,10 +543,17 @@ def summarize(data, child_cpu=None, *, gap_slices=None):
     physical = {c: name for name, cpus in data["cores"] for c in cpus}
     duration = data["duration"]
     service, by_role, slices = Counter(), defaultdict(Counter), []
-    for a, b, i, c, state, _ in data["spans"]:
-        by_role[data["threads"][i][2]][state] += b - a
+    first, reader_spans = {}, []
+    for span in data["spans"]:
+        a, b, i, c, state, _ = span
+        case, _, role = data["threads"][i]
+        by_role[role][state] += b - a
+        if role == "Checker" and case not in first:
+            reader_spans.append(span)
         if state == "run":
             service[c] += b - a
+            if role == "Worker" and case not in first and b > a:
+                first[case] = a
         if state in ("run", "ready"):
             slices.extend(((a, 1, c), (b, -1, c)))
 
@@ -512,13 +571,16 @@ def summarize(data, child_cpu=None, *, gap_slices=None):
     period_start = lost = ready_lost = 0
     busy, running, distribution = Counter(), set(), Counter()
     holes = []
+    shared, since = defaultdict(list), {}
     deficits = []
     curve = []
     total = 0
     start = loss = 0
     last = dict.fromkeys(physical.values(), 0)
     ready = prev = missing_ready = 0
-    for t, change, c in sorted(slices + [(t, 0, -1) for t in {*teams, duration}]):
+    slices.extend((t, 0, -1) for t in {*teams, duration})
+    slices.sort()
+    for t, change, c in slices:
         dt = t - prev
         distribution[len(running)] += dt
         gaps = len(physical) - len(running)
@@ -570,6 +632,11 @@ def summarize(data, child_cpu=None, *, gap_slices=None):
             running.remove(c)
             last[core] = t
         busy[core] += change
+        if change == 1 and busy[core] == 2:
+            since[core] = t
+        elif change == -1 and busy[core] == 1 and t > since[core]:
+            shared[core].append((since[core], t))
+    del slices
     if loss:
         deficits.append((loss, start, duration))
     for core, t in last.items():
@@ -615,6 +682,7 @@ def summarize(data, child_cpu=None, *, gap_slices=None):
         load_samples=len(data["load_samples"]),
         top_load_locations=dict(Counter(data["details"][s[-1]]
                                         for s in data["load_samples"]).most_common(12)),
+        launches=launches(data, physical, shared, first, reader_spans),
         largest_exports=exports[:12],
         worker_tails=ranked_tails,
         long_attempts=len(data["attempts"]),

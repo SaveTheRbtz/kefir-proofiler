@@ -383,6 +383,43 @@ class Timeline(unittest.TestCase):
     def decode(self, raw):
         return linux(Trace(self.report, self.cores, "Linux"), 900, StringIO(raw)).data()
 
+    def test_reader_crosses_several_gaps_in_different_rank_order(self):
+        trace = Trace(self.report, [["core", [0, 1]]], "Linux")
+        trace.threads = [[0, 8, "Process"], [0, 9, "Checker"]]
+        trace.span(1, 0, 1000000, 0)
+        trace.span(0, 200000, 300000, 1)
+        trace.span(0, 800000, 900000, 1)
+        gaps = summarize(trace.data())["largest_shortfalls"]
+        self.assertEqual([(g["start_s"], g["busiest"][0]["run_s"]) for g in gaps],
+                         [(.3, .5), (0, .2), (.9, .1)])
+
+    def test_first_worker_partitions_reader_time(self):
+        trace = Trace(self.report, [["core", [0, 1, 2]], ["other", [3]]], "Linux")
+        trace.threads = [[0, 8, "Process"], [0, 9, "Checker"], [0, 10, "Worker"],
+                         [0, 11, "Process"]]
+        # First run shared twice, once on a core with three occupants.
+        # Migrate, then keep running after worker dispatch.
+        trace.span(1, 50000, 70000, -1, "new")
+        trace.span(1, 70000, 300000, 0)
+        trace.span(0, 100000, 200000, 1)
+        trace.span(3, 150000, 180000, 2)
+        trace.span(0, 220000, 330000, 1)
+        trace.span(1, 300000, 350000, -1, "ready")
+        trace.span(1, 350000, 420000, -1, "io")
+        trace.span(1, 420000, 450000, -1, "sync")
+        trace.span(1, 450000, 900000, 3)
+        trace.span(2, 480000, 500000, -1, "new")
+        trace.span(2, 500000, 800000, 0)
+        stats = summarize(trace.data())
+        self.assertEqual(stats["launches"], [dict(
+            name="proof", start_s=0, end_s=.5, delay_s=.5, run_s=.28,
+            shared_s=.18, ready_s=.05, io_s=.07, sync_s=.03, other_s=.02, unseen_s=.05,
+        )])
+        from trace_pair import panel
+        self.assertIn("#window=0,500000", panel("A", "a.html", stats, 4))
+        trace.threads[3][2] = "Checker"
+        self.assertEqual(summarize(trace.data())["launches"], [])
+
     def test_migration_smt_overlap_and_gap(self):
         data = self.decode(self.raw)
         self.assertEqual(data["threads"], [[0, 8, "Process"], [0, 9, "Checker"]])
