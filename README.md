@@ -371,6 +371,34 @@ Record again if a switch is missing. Ending the first run at the second
 thread’s dispatch would assign all the intervening time to the first
 thread, even if another task ran in that interval.
 
+### Inspect a Linux capture with a missing final switch
+
+If you only need to explore the samples and observed runs, opt in when
+rendering the capture. This replaces its `timeline.html` and `summary.json`.
+
+```sh
+python3 proofiler.py render /path/to/capture --bound-exits
+```
+
+Proofiler can omit a thread’s final run only when a different thread
+dispatched on the same CPU between its last explicit switch in and its
+matching exit. It drops the **entire** interval from observed CPU time.
+Click an exit in the amber banner to inspect that thread. Amber bands
+mark unknown occupancy across all lanes. The samples are still real,
+including any recorded inside a band.
+
+The banner and `summary.json` give an upper bound on omitted CPU time.
+Each affected thread can run on at most one CPU at a time. Proofiler
+sums the lengths of the omitted intervals in raw nanoseconds, counting
+overlapping threads separately. See `exit_bounds.censored_cpu_upper_ns`
+for the total, `observed_cpu_ns` for the retained runs and `intervals`
+for each dispatch, conflict and exit.
+
+If an exit was omitted, gap and tail rankings, proof marker analysis,
+`account`, `budget` and `compare` are unavailable. You can still use
+`coverage` to count samples. Other missing switches, lost events and
+ambiguous thread identities still require a fresh recording.
+
 ## Help and privacy
 
 A timeline can contain export names, function names, thread IDs and sampled

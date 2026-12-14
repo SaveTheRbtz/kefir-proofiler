@@ -19,6 +19,9 @@ select,button{border:1px solid #354b5e;background:#162635;color:var(--fg);border
 button:hover,select:hover{border-color:#4cdbc9}
 select{max-width:min(410px,90vw)}
 #range{margin-left:auto;font:13px monospace}
+#bounds{margin:12px 0;padding:12px 14px;background:#322a1e;color:#ffdc9d;
+ border-left:3px solid #ffbf55;font-variant-numeric:tabular-nums}
+#bounds button{margin:6px 6px 0 0;font-size:12px}
 #permalink{color:#83ddda;font-size:13px}
 #status{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:1px;
  background:var(--edge);border:1px solid var(--edge);border-radius:7px;overflow:hidden}
@@ -57,6 +60,7 @@ p{color:var(--dim);font-size:12px;margin:9px 0}
 </style>
 <main>
 <header><b>KEFIR</b><h1>Proofiler</h1><span id="meta"></span></header>
+<section id="bounds" aria-label="Missing scheduler observations" hidden></section>
 <nav><select aria-label="Export" id="cases"></select>
 <button id="reset">Full run</button><button id="less" title="Zoom out">−</button>
 <button id="more" title="Zoom in">+</button><button id="back" aria-label="Pan left">←</button><button id="next" aria-label="Pan right">→</button>
@@ -76,7 +80,7 @@ p{color:var(--dim);font-size:12px;margin:9px 0}
 <div id="legend"></div>
 <div id="plot"><canvas id="view" aria-label="Scheduler timeline by physical core, logical CPU and thread"></canvas></div>
 <div id="tip" hidden></div>
-<p>Global gap across all exports · <i style="background:#ed8489"></i>Shortfall · <i style="background:#f1b353"></i>Gap with ready work · Drag to zoom · Wheel at pointer · Double-click to reset · Hover a slice or sample for details.</p>
+<p><span id="gap-key">Global gap across all exports · <i style="background:#ed8489"></i>Shortfall · <i style="background:#f1b353"></i>Gap with ready work · </span>Drag to zoom · Wheel at pointer · Double-click to reset · Hover a slice or sample for details.</p>
 <div id="gaps"></div>
 <details id="waits" hidden></details>
 <div id="attempts"></div>
@@ -117,6 +121,28 @@ async function start(){
   eventPicker.hidden=eventPicker.length===1;
   eventPicker.onchange=()=>draw();
   const occupancy=$("occupancy");
+  const bounds=d.exit_bounds;
+  if(bounds){
+    states.unknown=["Unknown · final dispatch","#ffbf55"];
+    occupancy.add(new Option("Unknown occupancy","unknown"));
+    $("gap-key").hidden=true;
+    const pane=$("bounds");
+    pane.hidden=false;
+    label(pane,"b","Incomplete scheduler trace · "+bounds.intervals.length+" censored exits");
+    label(pane,"div","Up to "+bounds.censored_cpu_upper_ns.toLocaleString()+
+      " ns of CPU time omitted across all exports. Amber bands mark intervals with unknown occupancy. "+
+      "Only observed runs contribute to CPU totals. Gap and tail rankings are unavailable.");
+    for(const r of bounds.intervals){
+      const btn=label(pane,"button",r.name+" · TID "+r.tid+" · Inspect");
+      btn.title="Last dispatch on CPU "+r.start_cpu+" at "+r.start_ns+" ns. "+
+        "TID "+r.conflict_tid+" dispatched at "+r.conflict_ns+" ns. Exit at "+r.end_ns+" ns.";
+      btn.onclick=()=>{
+        select.value=focus=work(r.thread);
+        const pad=Math.max(50,(r.end_ns-r.start_ns)/5000);
+        range(r.start_ns/1000-pad,r.end_ns/1000+pad);
+      };
+    }
+  }
   occupancy.hidden=!d.samples.length&&!d.load_samples?.length;
   occupancy.onchange=()=>draw();
   const caller=$("caller");
@@ -157,7 +183,8 @@ async function start(){
   let byGap=true;
   const meta=d.source+"  /  "+d.binary.slice(0,12)+"  /  "+d.cases.length+(d.cases.length===1?" export":" exports");
   $("meta").textContent=meta;
-  $("note").textContent=(d.source.includes("sample-bounded") ?
+  $("note").textContent=(bounds ? "A blank lane in an amber band can contain unobserved work. " :
+    d.source.includes("sample-bounded") ?
     "Threads with no recorded switch are shown from their first to last sample. Empty edges may still contain work. " :
     "Empty core lanes mean no selected checker was scheduled there. ")+
     "Other work can run in the gaps. Sibling lanes share a physical core. "+(
@@ -171,7 +198,7 @@ async function start(){
   if(d.load_period&&d.load_period!==d.requested_load_period)
     $("note").textContent+=" L3 sample period "+d.load_period.toLocaleString()+
       " differs from the requested "+d.requested_load_period.toLocaleString()+".";
-  if(d.shortfalls.length){
+  if(d.shortfalls?.length){
     const pane=$("shortfalls");
     label(pane,"p","Fewer running and visibly ready threads than logical CPUs · Ranked by missing CPU-seconds across the whole run. Each label names the busiest thread in the interval.");
     for(const w of d.shortfalls.slice(0,5)){
@@ -194,7 +221,7 @@ async function start(){
       el.onclick=()=>{select.value=focus=-1;range(a,b)};
     }
   }
-  const windows=d.windows.slice().sort((a,b)=>b.gap_s-a.gap_s);
+  const windows=(d.windows||[]).slice().sort((a,b)=>b.gap_s-a.gap_s);
   if(windows.length>1){
     const pane=$("windows");
     label(pane,"p","Gaps across all CPUs, ranked by unoccupied CPU-seconds between worker team changes. Click to inspect the whole suite.");
@@ -290,6 +317,9 @@ async function start(){
 
   function draw(){
     const dt=hi-lo, pr=window.devicePixelRatio||1;
+    const unknown=bounds?.intervals.filter(r=>r.start_ns<hi*1000&&r.end_ns>lo*1000)||[];
+    const omitted=unknown.reduce((sum,r)=>sum+
+      Math.min(hi*1000,r.end_ns)-Math.max(lo*1000,r.start_ns),0);
     width=canvas.clientWidth; left=Math.min(215,Math.max(125,width*.185));
     rows=[];
     function row(title,mode,key){
@@ -302,7 +332,7 @@ async function start(){
     // turn two half-bucket slices into two occupied CPUs at this zoom.
     const columns=Math.max(1,Math.min(dt,Math.floor((width-left)/3)));
     const step=dt/columns;
-    const load={run:row("On CPU","load","run"),ready:row("Ready","load","ready")};
+    const load={run:row(bounds?"Observed":"On CPU","load","run"),ready:row("Ready","load","ready")};
     if(d.gap_slices){
       load.gap=row("Global gap","load","gap");
       load.gap.ready=new Float64Array(columns);
@@ -433,16 +463,17 @@ async function start(){
     }
     gaps.sort((a,b)=>(b[1]-b[0])-(a[1]-a[0]));
     $("gaps").replaceChildren();
-    label($("gaps"),"span",gaps.length?"Largest physical-core gaps":"All cores covered");
-    for(const [a,b,name] of gaps.slice(0,5)){
+    if(!bounds)label($("gaps"),"span",gaps.length?"Largest physical-core gaps":"All cores covered");
+    for(const [a,b,name] of bounds?[]:gaps.slice(0,5)){
       const el=label($("gaps"),"button",name+" · "+fmt(b-a));
       el.title=fmt(a)+" – "+fmt(b);
       el.onclick=()=>range(a-(b-a)*.15,b+(b-a)*.15);
     }
     $("status").replaceChildren();
     function stat(key,val){label(label($("status"),"div",key),"strong",val)}
-    stat("Logical CPUs in use",(totals.run/dt).toFixed(2)+" / "+n);
-    stat("Physical cores in use",(d.cores.length-empty/dt).toFixed(2)+" / "+d.cores.length);
+    stat(bounds?"Observed logical CPUs":"Logical CPUs in use",(totals.run/dt).toFixed(2)+" / "+n);
+    stat(bounds?"Observed physical cores":"Physical cores in use",(d.cores.length-empty/dt).toFixed(2)+" / "+d.cores.length);
+    if(bounds)stat("Omitted CPU · all exports","≤ "+omitted.toLocaleString()+" ns");
     stat("Ready · thread time",fmt(totals.ready));
     stat("Sync · thread time",fmt(totals.sync));
     stat("I/O · thread time",fmt(totals.io));
@@ -542,6 +573,10 @@ async function start(){
       }
       ctx.restore();
     });
+    for(const r of unknown){
+      const a=x(Math.max(lo,r.start_ns/1000)),b=x(Math.min(hi,r.end_ns/1000));
+      rect(a,top,Math.max(1,b-a),height-top,"#ffbf5529");
+    }
   }
   canvas.onwheel=e=>{
     e.preventDefault();zoom(e.deltaY>0?1.45:.68,Math.max(lo,time(e.offsetX)));
@@ -583,7 +618,7 @@ async function start(){
       const dot=r.dots.find(v=>Math.abs(x(v[0])-px)<3&&(r.mode==="sample"||y-top-j*rowHeight<6));
       const v=r.items.find(v=>v[0]<=t&&t<v[1]);
       const attempt=r.attempts?.find(([a,b])=>a<=t&&t<b);
-      if(!v&&!dot)msg+="\n"+fmt(t)+(r.mode==="sample"?" · No sample":" · No selected work");
+      if(!v&&!dot)msg+="\n"+fmt(t)+(r.mode==="sample"?" · No sample":" · No observed work");
       else{
         const i=dot?dot[1]:v[2], [id,tid,role]=d.threads[i], [name,pid,,,idle]=d.cases[id];
         msg=name+(idle?" · background":"")+"\nPID "+pid+" · "+role+" "+tid;
@@ -602,6 +637,8 @@ async function start(){
       }
       if(attempt)msg+="\n"+explain(attempt);
     }
+    if(bounds?.intervals.some(r=>r.start_ns<=t*1000+500&&r.end_ns>t*1000-500))
+      msg+="\nOccupancy unknown · censored exit";
     tip.textContent=msg;tip.hidden=false;
     tip.style.left=Math.max(4,Math.min(e.clientX+14,innerWidth-tip.offsetWidth-6))+"px";
     tip.style.top=Math.max(4,Math.min(e.clientY+15,innerHeight-tip.offsetHeight-6))+"px";

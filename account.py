@@ -7,6 +7,8 @@ from itertools import chain
 
 def account(data, symbols, stream):
     """Estimate CPU per operation separately for each worker lifetime."""
+    if data.get("exit_bounds"):
+        raise ValueError("account requires a timeline without censored exits")
     other, missing = "[unmatched]", "[unsampled]"
     if not symbols or len(set(symbols)) != len(symbols) or any(
             not s or s in (other, missing) for s in symbols):

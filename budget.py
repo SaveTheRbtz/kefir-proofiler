@@ -112,6 +112,8 @@ def _pairings(data, runs, workers, shares):
 
 def budget(data, target, factor, phases, stream, *, under=None, remaining=None, split=None,
            worker_shares=None, worker_calls=None, idle_cpu=None):
+    if data.get("exit_bounds"):
+        raise ValueError("budget requires a timeline without censored exits")
     if not (isfinite(target) and target > 0 and isfinite(factor) and factor >= 1):
         raise ValueError("use positive finite seconds and a finite speedup of at least one")
     n = sum(len(siblings) for _, siblings in data["cores"])

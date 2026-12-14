@@ -5,7 +5,7 @@
 Spans are [start_us, end_us, thread_index, cpu_or_minus_one, state, detail].
 Dots are real CPU samples. Never extrapolate the sample to a whole timeslice.
 """
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 import base64
 import gzip
@@ -78,6 +78,7 @@ class Trace:
         self.details = {"": 0}
         self.errors = Counter()
         self.live = {}
+        self.exit_bounds = None
 
     def thread(self, pid, tid, role):
         if (pid, tid) in self.live:
@@ -123,7 +124,8 @@ class Trace:
                     cycle_period=self.cycle_period,
                     requested_load_period=self.requested_load_period,
                     throttle_events=self.throttles,
-                    attempts=sorted(self.attempts))
+                    attempts=sorted(self.attempts),
+                    **({"exit_bounds": self.exit_bounds} if self.exit_bounds else {}))
 
 
 def dispatches(spans, a, b):
@@ -191,20 +193,22 @@ def records(lines):
         yield event
 
 
-def linux(trace, start, lines, *, inlines=None):
+def linux(trace, start, lines, *, inlines=None, bound_exits=False):
     origin = round(start * 1e9)
     # All lifecycle and switch events are on CLOCK_MONOTONIC. FORK runs
     # on the parent CPU, which need not be the child's first CPU.
     active, stopped, stack = {}, {}, {}
     owners, interrupted = {}, {}
+    observed, censored, closed = Counter(), [], set()
     for pid, tid, cpu, stamp, event, raw in records(lines):
         key = pid, tid
         # A per-task EXIT records lifetime and can trail the last switch.
         # Keep the first contrary dispatch, even from a filtered-out task.
         # Compare at the raw clock's resolution before rounding for display.
+        switch_in = event == "PERF_RECORD_SWITCH IN"
         if event.startswith(("PERF_RECORD_SWITCH IN", "PERF_RECORD_COMM exec:")):
             if cpu in owners:
-                interrupted.setdefault(owners[cpu], (stamp, pid, tid))
+                interrupted.setdefault(owners[cpu], (stamp, pid, tid, switch_in))
         if target := EXIT.match(event):
             subject = tuple(map(int, target.groups()))
             if subject != key and (subject in trace.live or key in trace.live):
@@ -218,16 +222,22 @@ def linux(trace, start, lines, *, inlines=None):
         t = round((stamp - origin) / 1000)
         if event.startswith("PERF_RECORD_COMM exec:"):
             i = trace.thread(pid, tid, "Process")
-            active[i] = stamp, cpu
+            active[i] = stamp, cpu, False
             owners[cpu] = i
             continue
+        if bound_exits and trace.live.get(key) in interrupted and not event.startswith(
+                ("PERF_RECORD_EXIT", "PERF_RECORD_SWITCH OUT")):
+            raise ValueError(f"additional event for TID {tid} after conflicting dispatch")
         if fork := FORK.match(event):
             proc, child, _, parent = map(int, fork.groups())
             if proc == pid:
                 i = trace.thread(pid, child, "Checker" if parent == proc else "Worker")
+                closed.discard((pid, child))  # TID reuse starts a new lifetime
                 stopped[i] = t, "new", "Fork to first dispatch"
             continue
         if key not in trace.live:
+            if key in closed:
+                raise ValueError(f"additional event for TID {tid} after censored exit")
             continue  # e.g. the Python child before exec
         i = trace.live[key]
         # perf script prints the effective sample period separately from
@@ -236,6 +246,9 @@ def linux(trace, start, lines, *, inlines=None):
         if event[:1].isdigit():
             count, event = event.split(None, 1)
             period = int(count)
+        if bound_exits and event.startswith(("cpu-clock", "cycles/", "mem_load_retired.l3_miss")):
+            if i not in active or stamp < active[i][0] or cpu != active[i][1]:
+                raise ValueError(f"sample contradicts the dispatch of TID {tid}")
         if hit := LBR.fullmatch(event):
             if not period or period != int(hit[1]) or trace.cycle_period not in (None, period):
                 raise ValueError("inconsistent cycle sampling period")
@@ -277,19 +290,39 @@ def linux(trace, start, lines, *, inlines=None):
                 continue
             off, reason, site = stopped.pop(i)
             trace.span(i, off, t, -1, reason, site)
-            active[i] = stamp, cpu
+            active[i] = stamp, cpu, switch_in
             owners[cpu] = i
         elif event.startswith(("PERF_RECORD_SWITCH OUT", "PERF_RECORD_EXIT")):
             if i not in active:
                 trace.errors["unmatched switch out"] += 1
                 continue
-            on, previous = active.pop(i)
+            on, previous, dispatched = active.pop(i)
             if owners.get(previous) == i:
                 del owners[previous]
             if previous != cpu:
                 trace.errors["CPU changed without a switch"] += 1
+            if stamp < on:
+                raise ValueError("out-of-order scheduler timestamps")
             if conflict := interrupted.pop(i, None):
-                at, other_pid, other_tid = conflict
+                at, other_pid, other_tid, other_dispatched = conflict
+                if bound_exits and at > stamp:
+                    raise ValueError("out-of-order scheduler timestamps")
+                # Never clip the run to the next dispatch. The missing task
+                # could leave earlier or return before EXIT. Its entire final
+                # interval is one unknown thread, on no known CPU.
+                if (bound_exits and dispatched and other_dispatched and target
+                        and re.fullmatch(r":\(\d+:\d+\)", event[target.end():])
+                        and previous == cpu and cpu in trace.cpus and i not in stack
+                        and tid != other_tid and origin <= on < at < stamp):
+                    trace.span(i, round((on - origin) / 1000), t, -1, "unknown",
+                               "Final dispatch to exit · missing switch")
+                    censored.append(dict(
+                        thread=i, name=trace.cases[trace.index[pid]]["name"], pid=pid, tid=tid,
+                        start_cpu=cpu, start_ns=on - origin, end_ns=stamp - origin,
+                        conflict_ns=at - origin, conflict_pid=other_pid, conflict_tid=other_tid))
+                    closed.add(key)
+                    del trace.live[key]
+                    continue
                 if at < stamp:
                     case, _, role = trace.threads[i]
                     name = trace.cases[case]["name"]
@@ -303,6 +336,8 @@ def linux(trace, start, lines, *, inlines=None):
                         f"before {end} at {stamp - origin} ns for TID {tid}. "
                         "No intervening SWITCH OUT was recorded. Re-record the trace.")
             trace.span(i, round((on - origin) / 1000), t, cpu)
+            if bound_exits:
+                observed[cpu] += stamp - on
             where, frames = stack.pop(i, (None, []))
             if event.startswith("PERF_RECORD_EXIT"):
                 del trace.live[key]
@@ -310,6 +345,16 @@ def linux(trace, start, lines, *, inlines=None):
                 stopped[i] = t, "ready", "Preempted"
             else:
                 stopped[i] = t, *wait_reason(frames if where == cpu else [])
+    if censored:
+        if any(r.get("attempts") for r in trace.cases):
+            raise ValueError("proof marker analysis requires a trace without censored exits")
+        # Use raw nanoseconds: rounding each endpoint separately can shrink
+        # the bound. Sum even simultaneous tails, one possible CPU per TID.
+        upper = sum(row["end_ns"] - row["start_ns"] for row in censored)
+        trace.exit_bounds = dict(
+            intervals=sorted(censored, key=lambda row: row["start_ns"]),
+            censored_cpu_upper_ns=upper, observed_cpu_ns=observed.total(),
+            observed_by_cpu_ns={str(c): observed[c] for c in sorted(trace.cpus)})
     if inlines:
         inlines.expand(trace)
     if any(r.get("attempts") for r in trace.cases):
@@ -317,7 +362,7 @@ def linux(trace, start, lines, *, inlines=None):
     return trace
 
 
-def read_linux(directory, *, inline=False):
+def read_linux(directory, *, inline=False, bound_exits=False):
     report = json.loads((directory / "arena.json").read_text())
     if "checker_path" in report:
         if digest(Path(report["checker_path"])) != report["checker_sha256"]:
@@ -338,7 +383,8 @@ def read_linux(directory, *, inline=False):
         inlines = Inlines(Path(report["checker_path"]))
         command.append("--show-mmap-events")
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, errors="replace") as proc:
-        linux(trace, report["monotonic_start"], proc.stdout, inlines=inlines)
+        linux(trace, report["monotonic_start"], proc.stdout, inlines=inlines,
+              bound_exits=bound_exits)
     if proc.returncode:
         raise ValueError(f"perf script exited with {proc.returncode}")
     requested = directory / "lbr-period.txt"
@@ -586,6 +632,20 @@ def summarize(data, child_cpu=None, *, gap_slices=None):
     Missing checker time is a capacity bound. Even when ready threads exist,
     the OS can be running other programs, interrupts, or the tracer itself.
     """
+    if bounds := data.get("exit_bounds"):
+        if gap_slices is not None:
+            raise ValueError("exact gap analysis requires a trace without censored exits")
+        last = {}
+        for a, b, _, cpu, state, _ in data["spans"]:
+            if state == "run":
+                if a < last.get(cpu, 0):
+                    raise ValueError(cpu_conflict(data, cpu, a))
+                last[cpu] = b
+        return dict(source=data["source"], binary=data["binary"], cases=len(data["cases"]),
+                    threads=len(data["threads"]), wall_s=data["duration"] / 1e6,
+                    child_cpu_s=child_cpu, exit_bounds=bounds, cycle_period=data["cycle_period"],
+                    load_period=data["load_period"], throttle_events=data["throttle_events"],
+                    phase_samples=dict(Counter(point[3] for point in data["samples"])))
     if gap_slices is None:
         gap_slices = []
     physical = {c: name for name, cpus in data["cores"] for c in cpus}
@@ -830,9 +890,33 @@ def windows(info, lines, *, window=False):
     return trace
 
 
+def bounded_occupancy(data):
+    """Samples remain real. Classify only outside every censored interval."""
+    tails = data["exit_bounds"]["intervals"]
+    starts = sorted(r["start_ns"] for r in tails)
+    ends = sorted(r["end_ns"] for r in tails)
+    n = sum(len(cpus) for _, cpus in data["cores"])
+    edges = {s: ([], []) for s in ("run", "ready")}
+    for a, b, _, _, state, _ in data["spans"]:
+        if state in edges:
+            edges[state][0].append(a)
+            edges[state][1].append(b)
+    for _, closing in edges.values():
+        closing.sort()  # opening times already follow the sorted timeline
+
+    def classify(t):
+        # A displayed point can differ by half a microsecond on either side.
+        if bisect_right(starts, t * 1000 + 500) > bisect_right(ends, t * 1000 - 500):
+            return "unknown"
+        run, ready = (bisect_right(a, t) - bisect_right(b, t) for a, b in edges.values())
+        return "full" if run == n else "ready" if run + ready >= n else "shortfall"
+    return classify
+
+
 def classify_samples(data):
     """Tag each point with the global scheduler state before display binning."""
-    gaps = data["gap_slices"]
+    bounded = bounded_occupancy(data) if data.get("exit_bounds") else None
+    gaps = [] if bounded else data["gap_slices"]
     profiles = {}
     for event in ("samples", "functions", "load_samples"):
         if not data[event]:
@@ -846,6 +930,8 @@ def classify_samples(data):
             state = "full"
             if not 0 <= t < data["duration"]:
                 state = "outside"
+            elif bounded:
+                state = bounded(t)
             elif index < len(gaps) and gaps[index][0] <= t:
                 state = "shortfall" if gaps[index][2] else "ready"
             dot.append(state)
@@ -873,7 +959,9 @@ def attach_paths(data, paths):
     return dict(matched=len(paths), samples=len(data["samples"]), callers=dict(hits.most_common()))
 
 
-def render(directory, *, image=None, inline=False):
+def render(directory, *, image=None, inline=False, bound_exits=False):
+    if bound_exits and any((directory / name).exists() for name in ("slice.json", "windows.json")):
+        raise ValueError("--bound-exits requires a Linux perf capture")
     if inline and not (directory / "lbr-period.txt").is_file():
         raise ValueError("--inline requires a Linux LBR capture")
     if (directory / "slice.json").exists():
@@ -885,19 +973,22 @@ def render(directory, *, image=None, inline=False):
         with (directory / "switches.txt").open() as raw:
             trace = windows(json.loads((directory / "windows.json").read_text()), raw)
     else:
-        trace = read_linux(directory, inline=inline)
+        trace = read_linux(directory, inline=inline, bound_exits=bound_exits)
     data = trace.data()
-    data["gap_slices"] = []
-    summary = summarize(data, trace.cpu_seconds, gap_slices=data["gap_slices"])
+    if trace.exit_bounds:
+        summary = summarize(data, trace.cpu_seconds)
+    else:
+        data["gap_slices"] = []
+        summary = summarize(data, trace.cpu_seconds, gap_slices=data["gap_slices"])
+        for row, share in zip(data["attempts"], summary.pop("attempt_shares_us"), strict=True):
+            row.append(share)
+        data["windows"] = summary["team_windows"]
+        data["shortfalls"] = summary["largest_shortfalls"]
+        data["wait_overlap"] = summary["wait_overlap"]
+        data["tails"] = summary["worker_tails"]
     summary["samples_by_occupancy"] = classify_samples(data)
     if trace.paths:
         summary["call_stacks"] = attach_paths(data, trace.paths)
-    for row, share in zip(data["attempts"], summary.pop("attempt_shares_us"), strict=True):
-        row.append(share)
-    data["windows"] = summary["team_windows"]
-    data["shortfalls"] = summary["largest_shortfalls"]
-    data["wait_overlap"] = summary["wait_overlap"]
-    data["tails"] = summary["worker_tails"]
     (directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     template = Path(__file__).with_name("prooftrace.html").read_text(encoding="utf-8")
     # Untrusted symbols and case names stay in a data blob and are only

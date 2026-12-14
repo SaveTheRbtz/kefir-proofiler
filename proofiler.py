@@ -55,6 +55,8 @@ def compare(left, right, *, html=None):
         if (directory / "slice.json").exists():
             raise ValueError("comparison requires two complete recordings")
         stats = read("summary.json")
+        if stats.get("exit_bounds"):
+            raise ValueError("comparison requires two recordings without censored exits")
         stats.setdefault("shortfall_s", stats["capacity_gap_s"] - stats["gap_with_ready_s"])
         if (directory / "windows.json").exists():
             report = read("windows.json")
@@ -105,6 +107,8 @@ def main():
     single.add_argument("directory", type=Path)
     single.add_argument("--image", type=Path, help="recorded kefir.exe for a live Windows slice")
     single.add_argument("--inline", action="store_true", help="expand inlined calls in a Linux LBR capture")
+    single.add_argument("--bound-exits", action="store_true",
+                        help="Linux only: omit ambiguous final dispatches and bound their CPU time")
     single.add_argument("--json", action="store_true", help="also print the full summary as JSON")
     counts = commands.add_parser("coverage", help="count CPU samples by export and symbol as CSV")
     counts.add_argument("timeline", type=Path, help="rendered timeline.html")
@@ -155,12 +159,18 @@ def main():
             if args.html:
                 print("Open", args.html.resolve().as_uri())
         else:
-            stats = render(args.directory, image=args.image, inline=args.inline)
+            stats = render(args.directory, image=args.image, inline=args.inline,
+                           bound_exits=args.bound_exits)
             if args.json:
                 print(json.dumps(stats, indent=2))
             else:
+                bounds = stats.get("exit_bounds")
+                cpus = bounds["observed_by_cpu_ns"] if bounds else stats["by_cpu_s"]
                 print(f'{stats["cases"]} {"export" if stats["cases"] == 1 else "exports"}, {stats["wall_s"]:.3f} seconds, '
-                      f'{len(stats["by_cpu_s"])} logical CPUs')
+                      f'{len(cpus)} logical CPUs')
+                if bounds:
+                    print(f'{len(bounds["intervals"])} censored exits, '
+                          f'at most {bounds["censored_cpu_upper_ns"]:,} ns of unobserved CPU time')
                 print("Open", (args.directory / "timeline.html").resolve().as_uri())
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))

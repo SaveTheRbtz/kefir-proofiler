@@ -65,6 +65,8 @@ def panel(label, href, stats, scale):
 
 def write(output, left, right, a, b):
     """Decompose the change in elapsed seconds using the same capacity."""
+    if a.get("exit_bounds") or b.get("exit_bounds"):
+        raise ValueError("comparison requires two recordings without censored exits")
     n = len(a["by_cpu_s"])
     rows = []
     for key, title in (("scheduled_s", "Scheduled"), ("gap_with_ready_s", "Gap with ready work"),
