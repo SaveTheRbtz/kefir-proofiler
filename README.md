@@ -160,6 +160,33 @@ CPU work by the logical CPU count. The model keeps the cost of other work
 constant and assumes no new overhead. Use it to choose a change to test.
 Measure actual speedups in separate, repeated checks without tracing.
 
+### Would removing repeated work be enough?
+
+Suppose one change can eliminate a quarter of worker CPU time on Mathlib
+and half on Std. A different change could run the remaining worker code
+twice as fast. To check the combination, save this as `work.csv`.
+
+```csv
+export,remaining
+mathlib,0.75
+std,0.5
+```
+
+```sh
+python3 proofiler.py budget recordings/before/timeline.html --target 60 --factor 2 --remaining work.csv
+```
+
+Use exact export names from the timeline. Give each export with workers
+at most one row. Zero removes all its worker service and one keeps it all.
+Omitted exports keep all their work. The speedup applies to **every remaining
+worker**. Try `--factor 1` to isolate the first change.
+
+The model removes the same fraction from each worker on the named export.
+It preserves the launch delays and the cost of reading the input. The
+`same gaps` row preserves the original unused CPU time. A team that does
+less work can still start too late. Use a separate run for `--phases` or
+`--under` since the removed work could be in those samples too.
+
 ## Compare two checks
 
 Render both complete runs using the same version of Proofiler. Use the same

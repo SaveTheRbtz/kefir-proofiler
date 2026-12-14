@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from prooftrace import Trace, attach_paths, classify_samples, linux, summarize, wait_reason, windows
-from budget import budget
+from budget import budget, read_remaining
 from proofiler import compare, coverage, read_timeline
 from live import decode
 
@@ -33,9 +33,9 @@ class TimeBudget(unittest.TestCase):
                                 [5_000_000, 6_000_000, 0, 1, "sync", 0]],
                          samples=[])
 
-    def rows(self, target=3, factor=2, phases=None, under=None):
+    def rows(self, target=3, factor=2, phases=None, under=None, remaining=None):
         out = StringIO()
-        budget(self.data, target, factor, phases, out, under=under)
+        budget(self.data, target, factor, phases, out, under=under, remaining=remaining)
         return list(csv.DictReader(StringIO(out.getvalue())))
 
     def test_late_launch_and_combined_service(self):
@@ -52,6 +52,27 @@ class TimeBudget(unittest.TestCase):
         self.assertEqual(len(together), 5)
         self.assertEqual(together[-1]["export"], "a + b")
         self.assertEqual(float(together[-1]["eligible_s"]), 2)
+
+    def test_removed_service_stays_out_of_gaps(self):
+        costs = read_remaining(StringIO('export,remaining\n"b",0.25\n'))
+        cap, gaps, lane_b, pool_b, lane_a, pool_a = self.rows(remaining=costs)
+        self.assertEqual(float(cap["modeled_s"]), 1.125)
+        self.assertEqual(float(gaps["modeled_s"]), 4.625)
+        self.assertEqual(float(lane_b["modeled_s"]), 2.25)
+        self.assertEqual(float(pool_b["modeled_s"]), 2.125)
+        self.assertEqual(float(lane_a["modeled_s"]), 2)
+        self.assertEqual(float(pool_a["modeled_s"]), 1.625)
+        self.assertEqual(self.rows(), self.rows(remaining={"a": 1}))
+        self.assertEqual(float(self.rows(remaining={"a": 0, "b": 0})[0]["modeled_s"]), .5)
+
+    def test_incompatible_or_malformed_worker_inputs(self):
+        with self.assertRaisesRegex(ValueError, "no worker service"):
+            self.rows(remaining={"typo": 0})
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            self.rows(phases=["Infer"], remaining={"b": .5})
+        for rows in ("", "a,nan", "a,1.1", "a,-1", "a,0\na,1", "a", ",0", '"a,0'):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                read_remaining(StringIO("export,remaining\n" + rows))
 
     def test_sample_shares_are_worker_local(self):
         self.data["samples"] = [[1_100_000, 1, 0, "Infer"], [1_200_000, 1, 0, "Compare"]]

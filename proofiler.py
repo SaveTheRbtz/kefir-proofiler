@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 
-from budget import budget, stack_hits
+from budget import budget, read_remaining, stack_hits
 from prooftrace import render
 
 
@@ -113,6 +113,8 @@ def main():
     scope = model.add_mutually_exclusive_group()
     scope.add_argument("--phases", nargs="+", help="estimate eligible work from these sampled phases")
     scope.add_argument("--under", nargs="+", help="match functions or their callers by name fragment")
+    scope.add_argument("--remaining", type=Path, metavar="CSV",
+                       help="model work removal by export before applying the worker speedup")
     pair = commands.add_parser("compare", help="compare two already rendered captures")
     pair.add_argument("left", type=Path, help="before folder")
     pair.add_argument("right", type=Path, help="after folder")
@@ -122,8 +124,12 @@ def main():
         if args.action == "coverage":
             coverage(args.timeline, args.symbols, sys.stdout)
         elif args.action == "budget":
+            remaining = None
+            if args.remaining:
+                with args.remaining.open(encoding="utf-8", newline="") as f:
+                    remaining = read_remaining(f)
             budget(read_timeline(args.timeline), args.target, args.factor, args.phases, sys.stdout,
-                   under=args.under)
+                   under=args.under, remaining=remaining)
         elif args.action == "compare":
             compare(args.left, args.right, html=args.html)
             if args.html:

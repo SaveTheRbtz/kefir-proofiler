@@ -26,7 +26,25 @@ def stack_hits(data, symbols, *, require_matches=False):
         raise ValueError("no sampled symbol matches " + ", ".join(sorted(unseen)))
 
 
-def budget(data, target, factor, phases, stream, *, under=None):
+def read_remaining(stream):
+    """Parse the modeled fractions of worker CPU left on named exports."""
+    reader = csv.reader(stream, strict=True)
+    try:
+        if next(reader, None) != ["export", "remaining"]:
+            raise ValueError("expected CSV header export,remaining")
+        result = {}
+        for row in reader:
+            if len(row) != 2 or not row[0] or row[0] in result:
+                raise ValueError(f"expected a unique export and fraction on line {reader.line_num}")
+            result[row[0]] = float(row[1])
+    except csv.Error as error:
+        raise ValueError(f"invalid CSV on line {reader.line_num}") from error
+    if not result or not all(0 <= f <= 1 for f in result.values()):
+        raise ValueError("supply at least one remaining fraction, each between 0 and 1")
+    return result
+
+
+def budget(data, target, factor, phases, stream, *, under=None, remaining=None):
     if not (isfinite(target) and target > 0 and isfinite(factor) and factor >= 1):
         raise ValueError("use positive finite seconds and a finite speedup of at least one")
     n = sum(len(siblings) for _, siblings in data["cores"])
@@ -43,6 +61,19 @@ def budget(data, target, factor, phases, stream, *, under=None):
     workers = {i for i in runs if data["threads"][i][2] == "Worker"}
     if not workers:
         raise ValueError("no dispatched workers in this timeline")
+
+    # Preserve the measured gaps. Removing work changes CPU demand,
+    # not the recorded amount of time without a running checker.
+    measured = sum(runs.values())
+    if remaining is not None:
+        if phases or under:
+            raise ValueError("remaining work and sampled scope could overlap")
+        exports = {i: data["cases"][data["threads"][i][0]][0] for i in workers}
+        unknown = remaining.keys() - set(exports.values())
+        if unknown:
+            raise ValueError("no worker service for " + ", ".join(sorted(unknown)))
+        for i, name in exports.items():
+            runs[i] *= remaining.get(name, 1.)
 
     # Count each sample once even for overlapping or recursive calls.
     # Give no saving to a worker without samples. Report its full service.
@@ -87,7 +118,7 @@ def budget(data, target, factor, phases, stream, *, under=None):
     total = sum(runs.values())
     eligible = sum(runs[i] * share[i] for i in workers)
     row("capacity", "", 0, (total - eligible) / n, eligible / n)
-    row("same gaps", "", data["duration"] - total / n, (total - eligible) / n, eligible / n)
+    row("same gaps", "", data["duration"] - measured / n, (total - eligible) / n, eligible / n)
 
     # Let every export start at time zero. Retain only its delay to the
     # first worker. After any such delay, *all* later teams must still fit.
