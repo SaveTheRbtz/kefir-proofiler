@@ -26,24 +26,33 @@ def stack_hits(data, symbols, *, require_matches=False):
         raise ValueError("no sampled symbol matches " + ", ".join(sorted(unseen)))
 
 
-def _fractions(stream, columns):
+def _fraction_rows(stream, columns):
     reader = csv.reader(stream, strict=True)
     try:
         header = ["export", *columns]
         if next(reader, None) != header:
             raise ValueError("expected CSV header " + ",".join(header))
-        result = {}
+        seen = False
         for row in reader:
-            if len(row) != len(header) or not row[0] or row[0] in result:
-                raise ValueError(f"expected a unique export and {len(columns)} fractions on line {reader.line_num}")
+            if len(row) != len(header) or not row[0]:
+                raise ValueError(f"expected an export and {len(columns)} fractions on line {reader.line_num}")
             parts = tuple(map(float, row[1:]))
             if not all(0 <= f <= 1 for f in parts) or sum(parts) > 1:
                 raise ValueError(f"fractions must be nonnegative and sum to at most one on line {reader.line_num}")
-            result[row[0]] = parts
+            seen = True
+            yield row[0], parts
     except csv.Error as error:
         raise ValueError(f"invalid CSV on line {reader.line_num}") from error
-    if not result:
+    if not seen:
         raise ValueError("supply at least one export")
+
+
+def _fractions(stream, columns):
+    result = {}
+    for name, parts in _fraction_rows(stream, columns):
+        if name in result:
+            raise ValueError(f"expected one row for {name}")
+        result[name] = parts
     return result
 
 
@@ -57,12 +66,48 @@ def read_split(stream):
     return _fractions(stream, ["fixed", "eligible"])
 
 
-def budget(data, target, factor, phases, stream, *, under=None, remaining=None, split=None):
+def read_worker_shares(stream):
+    """Eligible service fractions from a run with unpaired worker identities."""
+    shares = defaultdict(list)
+    for name, (fraction,) in _fraction_rows(stream, ["eligible"]):
+        shares[name].append(fraction)
+    return dict(shares)
+
+
+def _pairings(data, runs, workers, shares):
+    # In a team all lanes have the same release delay in the model. Pairing
+    # larger service times with larger eligible fractions minimizes both total
+    # service and the slowest lane. Reversing the order maximizes both. This
+    # holds simultaneously at every factor >= 1, including the target solve.
+    teams = defaultdict(list)
+    for i in workers:
+        teams[data["cases"][data["threads"][i][0]][0]].append(i)
+    favorable, unfavorable = {}, {}
+    for name in shares:
+        if name not in teams:
+            raise ValueError(f"no worker service for {name}")
+    for name, members in teams.items():
+        if name in shares and len({data["threads"][i][0] for i in members}) > 1:
+            raise ValueError(f"multiple teams named {name}")
+        fractions = sorted(shares.get(name, [0.] * len(members)))
+        if len(fractions) != len(members) or not all(0 <= f <= 1 for f in fractions):
+            raise ValueError(f"expected {len(members)} fractions in [0, 1] for {name}")
+        order = sorted(members, key=lambda i: (runs[i], i))
+        favorable.update(zip(order, fractions, strict=True))
+        unfavorable.update(zip(order, reversed(fractions), strict=True))
+    return [("favorable", favorable), ("unfavorable", unfavorable)]
+
+
+def budget(data, target, factor, phases, stream, *, under=None, remaining=None, split=None,
+           worker_shares=None):
     if not (isfinite(target) and target > 0 and isfinite(factor) and factor >= 1):
         raise ValueError("use positive finite seconds and a finite speedup of at least one")
     n = sum(len(siblings) for _, siblings in data["cores"])
     if not n:
         raise ValueError("no logical CPUs in this timeline")
+
+    if worker_shares is not None and (phases or under or remaining is not None or split is not None):
+        raise ValueError("use worker shares on their own")
 
     # Keep thread *lifetimes* separate even when the OS recycles a TID.
     runs = Counter()
@@ -124,8 +169,19 @@ def budget(data, target, factor, phases, stream, *, under=None, remaining=None, 
                 missing += runs[i]
 
     out = csv.writer(stream, lineterminator="\n")
+    assignments = [("", share)]
+    if worker_shares is not None:
+        assignments = _pairings(data, runs, workers, worker_shares)
     out.writerow(["constraint", "export", "thread", "delay_s", "fixed_s", "eligible_s",
-                  "required_factor", "modeled_s", "unsampled_worker_cpu_s"])
+                  "required_factor", "modeled_s", "unsampled_worker_cpu_s"]
+                 + (["pairing"] if worker_shares is not None else []))
+    for pairing, fractions in assignments:
+        _project(data, target, factor, out, runs, first, fractions, n, measured,
+                 missing / 1e6 if phases or under else "", pairing)
+
+
+def _project(data, target, factor, out, runs, first, share, n, measured, missing, pairing):
+    workers = share.keys()
 
     def row(kind, export, delay, fixed, eligible, thread=""):
         # All three inputs are wall microseconds. A pool divides service by n.
@@ -134,7 +190,7 @@ def budget(data, target, factor, phases, stream, *, under=None, remaining=None, 
         seconds = [round(t / 1e6, 6) for t in (delay, fixed, eligible)]
         finish = (delay + fixed + eligible / factor) / 1e6
         out.writerow([kind, export, thread, *seconds, needed, round(finish, 6),
-                      missing / 1e6 if phases or under else ""])
+                      missing] + ([pairing] if pairing else []))
 
     total = sum(runs.values())
     eligible = sum(runs[i] * share[i] for i in workers)

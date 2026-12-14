@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 from account import account
-from budget import budget, read_remaining, read_split, stack_hits
+from budget import budget, read_remaining, read_split, read_worker_shares, stack_hits
 from prooftrace import render
 
 
@@ -123,6 +123,8 @@ def main():
                        help="model work removal by export before applying the worker speedup")
     scope.add_argument("--split", type=Path, metavar="CSV",
                        help="apply the factor only to the eligible part of each export's remaining work")
+    scope.add_argument("--worker-shares", type=Path, metavar="CSV",
+                       help="bound team service and the slowest lane using per-worker eligible fractions")
     pair = commands.add_parser("compare", help="compare two already rendered captures")
     pair.add_argument("left", type=Path, help="before folder")
     pair.add_argument("right", type=Path, help="after folder")
@@ -136,7 +138,8 @@ def main():
         elif args.action == "budget":
             costs = {}
             for name, path, parse in [("remaining", args.remaining, read_remaining),
-                                      ("split", args.split, read_split)]:
+                                      ("split", args.split, read_split),
+                                      ("worker_shares", args.worker_shares, read_worker_shares)]:
                 if path:
                     with path.open(encoding="utf-8", newline="") as f:
                         costs[name] = parse(f)

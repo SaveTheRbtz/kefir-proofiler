@@ -256,6 +256,37 @@ included export one row. Both fractions must be nonnegative and their sum
 cannot exceed one. The model applies the same split to each worker on that
 export. Check the slowest lane separately if the mix varies by worker.
 
+### Could a single worker still miss the deadline?
+
+If you measured the work mix in a different run, the busiest worker in
+that run might have a different thread ID in the timeline. Save one
+eligible fraction per worker in `shares.csv`. Here is a team of three.
+
+```csv
+export,eligible
+mathlib,0.8
+mathlib,0.4
+mathlib,0.1
+```
+
+```sh
+python3 proofiler.py budget recordings/before/timeline.html --target 60 --factor 5 --worker-shares shares.csv
+```
+
+For each **pairing**, compare the largest **modeled_s** among the
+`fixed lane` rows with your deadline. Also compare the `capacity` and
+`same gaps` rows. The favorable pairing gives the longest recorded
+workers the largest eligible fractions. The unfavorable pairing gives
+them the smallest. These are the extremes for total CPU time and the
+slowest lane across all assignments within each team. A single worker's
+two rows can show a narrower range than its possible times.
+
+If only the favorable pairing meets the deadline, measure the eligible
+fraction on each worker in the same capture. The range describes uncertainty
+in matching the workers. It does not account for sampling error, work moving
+between workers or changes to launch times. Supply one row per worker with
+recorded CPU time on each included export. Omitted exports keep their speed.
+
 ## Compare two checks
 
 Render both complete runs using the same version of Proofiler. Use the same

@@ -16,7 +16,7 @@ import unittest
 
 from prooftrace import Trace, attach_paths, classify_samples, linux, summarize, wait_reason, windows
 from account import account
-from budget import budget, read_remaining, read_split
+from budget import budget, read_remaining, read_split, read_worker_shares
 from proofiler import compare, coverage, read_timeline
 from live import decode
 
@@ -170,6 +170,69 @@ class TimeBudget(unittest.TestCase):
         self.data["spans"] = self.data["spans"][:1]
         with self.assertRaisesRegex(ValueError, "workers"):
             self.rows()
+
+
+class WorkerShares(unittest.TestCase):
+    def setUp(self):
+        # Three unpaired workers on one export and one on a second export.
+        self.data = dict(cores=[["one", [0, 1, 2, 3]]], duration=6_000_000,
+                         cases=[["a", 7, 0], ["b", 8, 0]],
+                         threads=[[0, 9, "Worker"], [0, 10, "Worker"],
+                                  [0, 11, "Worker"], [1, 9, "Worker"]],
+                         spans=[[1_000_000, (1 + t) * 1_000_000, i, i, "run", 0]
+                                for i, t in enumerate((3, 1, 5, 2))])
+
+    def project(self, shares, factor=4, **kw):
+        out = StringIO()
+        budget(self.data, 4, factor, None, out, worker_shares=shares, **kw)
+        return list(csv.DictReader(StringIO(out.getvalue())))
+
+    def test_extremes_agree_with_all_assignments(self):
+        from itertools import permutations
+        shares = read_worker_shares(StringIO("export,eligible\na,.5\na,1\na,0\n"))
+        for factor in (1, 2, 4, 20):
+            rows = self.project(shares, factor)
+            all_times = [[t * (1 - f + f / factor) for t, f in zip([3, 1, 5], order)]
+                         for order in permutations(shares["a"])]
+            for label, extreme in [("favorable", min), ("unfavorable", max)]:
+                block = [r for r in rows if r["pairing"] == label]
+                total = next(float(r["modeled_s"]) for r in block if r["constraint"] == "capacity")
+                self.assertAlmostEqual(total, (extreme(map(sum, all_times)) + 2) / 4)
+                lanes = {r["thread"]: float(r["modeled_s"]) for r in block
+                         if r["constraint"] == "fixed lane"}
+                self.assertEqual(lanes.pop("3"), 3)
+                self.assertEqual(max(lanes.values()), 1 + extreme(map(max, all_times)))
+
+    def test_uneven_shares_can_make_a_deadline_impossible(self):
+        rows = self.project({"a": [.5, 1, 0]})
+        slow = [r for r in rows if r["thread"] == "2"]
+        self.assertEqual([r["required_factor"] for r in slow], ["1.6667", "impossible"])
+
+    def test_paired_budget_cli(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = base64.b64encode(gzip.compress(json.dumps(self.data).encode())).decode()
+            (root / "trace.html").write_text(f'atob("{data}")')
+            (root / "shares.csv").write_text("export,eligible\na,.5\na,1\na,0\n")
+            cmd = [sys.executable, "-B", str(Path(__file__).with_name("proofiler.py")), "budget",
+                   str(root / "trace.html"), "--target", "4", "--factor", "4",
+                   "--worker-shares", str(root / "shares.csv")]
+            result = subprocess.run(cmd, capture_output=True, check=True, text=True)
+            got = list(csv.DictReader(StringIO(result.stdout)))
+            self.assertEqual(got, self.project({"a": [1, 0, .5]}))
+
+    def test_validate_unpaired_worker_fractions(self):
+        for suffix in ("", "a,nan", "a,1.1", "a,-0.2", "a,0,1", ",1"):
+            with self.assertRaises(ValueError):
+                read_worker_shares(StringIO("export,eligible\n" + suffix))
+        for worker_shares in ({"a": [.5]}, {"b": [.5, .4]}, {"c": [0]}, {"b": [float("inf")]}):
+            with self.assertRaises(ValueError):
+                self.project(worker_shares)
+        with self.assertRaises(ValueError):
+            self.project({"b": [.25]}, under=["infer"])
+        self.data["cases"][1][0] = "a"
+        with self.assertRaisesRegex(ValueError, "multiple teams"):
+            self.project({"a": [.5] * 4})
 
 
 class Standalone(unittest.TestCase):
