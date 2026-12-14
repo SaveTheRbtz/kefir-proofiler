@@ -36,6 +36,14 @@ In the Linux recording above, look at **Global gap**. Red marks capacity that
 visible runnable checker threads could not fill. Amber means there was a thread
 ready to run. Other programs can use an empty lane.
 
+The **Elapsed time** bar puts the gaps in seconds. Each part is CPU time
+divided by the number of logical CPUs. Here the checker used 59.01 CPU-seconds
+on eight CPUs. Even with every lane busy, the same amount of work would need
+7.38 seconds. Some of the remaining 1.87 seconds may be unavoidable.
+
+Drag to zoom. The bar follows the visible interval and always counts all exports,
+even when you focus on one thread.
+
 Under **Last worker in each export**, choose **std**. Select **Unfilled gap**
 in the sample filter to see where the checker was working during the gap.
 
