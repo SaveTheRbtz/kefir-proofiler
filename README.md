@@ -180,6 +180,18 @@ missing. Inspect the callers before attributing time to a particular change.
 These estimates exclude other threads, waits and idle cores. Use `budget`
 below to see how those affect your deadline.
 
+You can still account for worker CPU time when every
+[missing final switch](#inspect-a-linux-capture-with-a-missing-final-switch)
+belongs to a checker or its parent process. Ask Proofiler to check that
+condition before it writes any CSV.
+
+```sh
+python3 proofiler.py account --bound-exits recordings/after/timeline.html infer_miss defeq_with thunk > workers.csv
+```
+
+A missing switch on a worker prevents this estimate. The recording still
+needs a complete set of exits for a deadline projection.
+
 ## Could faster workers meet a deadline?
 
 Start with a complete timeline that has proof workers. Try a fourfold speedup
@@ -456,9 +468,10 @@ affected threads.
 
 Without `--bound-exits`, comparison requires two complete recordings.
 An omitted exit still prevents gap and tail rankings, proof marker
-analysis, `account` and `budget`. You can use `coverage` to count
-samples. Other missing switches, lost events and ambiguous thread
-identities still require a fresh recording.
+analysis and `budget`. Use `coverage` to count samples or try
+[`account --bound-exits`](#which-operation-should-get-the-time) for worker CPU.
+Other missing switches, lost events and ambiguous thread identities still
+require a fresh recording.
 
 ## Help and privacy
 

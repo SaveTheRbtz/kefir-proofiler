@@ -157,6 +157,35 @@ class BoundExits(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Linux"):
                 render(directory, bound_exits=True)
 
+    def test_account_needs_complete_workers_only_when_requested(self):
+        data = self.decode(self.raw).data()
+        # Another export reuses the censored checker's TID for a worker.
+        tail = data["exit_bounds"]["intervals"][0]
+        data["cases"].append(["other", 88, 0, 1000000, False])
+        worker = len(data["threads"])
+        data["threads"].append([1, tail["tid"], "Worker"])
+        data["spans"].append([400000, 900000, worker, 1, "run", 0])
+        data["samples"].append([500000, worker, 1, 0, 0, 0])
+        with self.assertRaisesRegex(ValueError, "censored"):
+            account(data, ["kefir"], StringIO())
+        out = StringIO()
+        account(data, ["kefir"], out, bound_exits=True)
+        control = StringIO()
+        complete = {k: v for k, v in data.items() if k != "exit_bounds"}
+        account(complete, ["kefir"], control)
+        self.assertEqual(out.getvalue(), control.getvalue())
+        self.assertIn("0.500000", out.getvalue())
+
+        intervals = data["exit_bounds"]["intervals"]
+        for bad in ({}, dict(tail, thread=-1), dict(tail, thread=worker),
+                    dict(tail, thread=worker, name="other", pid=88)):
+            intervals.append(bad)
+            out = StringIO()
+            with self.assertRaisesRegex(ValueError, "censored"):
+                account(data, ["kefir"], out, bound_exits=True)
+            self.assertEqual(out.getvalue(), "")
+            intervals.pop()
+
     def test_compare_missing_exits_keeps_bounds_and_validates_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
