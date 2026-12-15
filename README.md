@@ -89,6 +89,32 @@ of `summary.json`. Proofiler shows only the interval from the first to the last
 sample on the same CPU. Blank edges can still contain work. One sample alone
 cannot establish an interval. Try a longer recording in that case.
 
+### Follow a long check on Windows
+
+If an export runs for hours, open the process samples from Kefir’s
+[Windows runner](https://github.com/SaveTheRbtz/kefir/blob/codex/arena-minute/scripts/bench/README.md#zen-3-comparison).
+Give the number of logical CPUs available **during the check**. You can also
+try this [two-hour GRH recording](https://github.com/SaveTheRbtz/kefir/raw/14f619003d3acd6fb0941bcc42b148f36d93514f/scripts/bench/evidence/grh-service.csv).
+
+```sh
+python3 proofiler.py service grh-service.csv --cpus 24 --html grh.html
+```
+
+Open **`grh.html`**. Choose **Longest interval without reads** to see
+how busy the checker was after it read the input. Then try **Largest
+memory drop**. The working set fell from about 68 GiB to 0.23 GiB over
+three seconds and the read counter started moving again.
+
+![CPU use drops to about one logical CPU. The working set grows several times before cumulative reads resume.](images/process.png)
+
+Use a raw `service/*.json` file in place of the CSV for finer detail.
+Drag to zoom. Hover or use the arrow keys to inspect the counters.
+The summary follows the selection. It weights CPU usage by elapsed
+time and counts only bytes read during that interval. The reads plot
+shows the cumulative total and rescales when you zoom in. A flat line
+can include CPU-intensive work.
+Use a short ETW recording to identify the thread or function.
+
 ### See through inlining on Linux
 
 An optimized check can spend time in a helper without making a call to it.

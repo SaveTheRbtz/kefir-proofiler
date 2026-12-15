@@ -137,9 +137,17 @@ def main():
     pair.add_argument("left", type=Path, help="before folder")
     pair.add_argument("right", type=Path, help="after folder")
     pair.add_argument("--html", type=Path, help="write a new comparison page with links to both timelines")
+    service = commands.add_parser("service", help="plot CPU, working set and reads for a single process")
+    service.add_argument("samples", type=Path, help="Windows process samples or an interval CSV")
+    service.add_argument("--cpus", type=int, required=True, help="logical CPUs available to the checker")
+    service.add_argument("--html", type=Path, required=True, help="write an offline process timeline")
     args = parser.parse_args()
     try:
-        if args.action == "coverage":
+        if args.action == "service":
+            from service import write
+            write(args.samples, args.cpus, args.html)
+            print("Open", args.html.resolve().as_uri())
+        elif args.action == "coverage":
             coverage(args.timeline, args.symbols, sys.stdout)
         elif args.action == "account":
             account(read_timeline(args.timeline), args.symbols, sys.stdout)

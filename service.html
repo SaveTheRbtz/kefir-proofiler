@@ -1,0 +1,150 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Process activity · Kefir Proofiler</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0c141c;color:#ecf2f6;font:15px/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1420px;margin:auto;padding:24px 3vw}
+header,nav,.totals{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between}
+h1{font-size:24px;margin:0}
+p{color:#b4c7d7;margin:12px 0}
+section{background:#101d27;border:1px solid #314558;border-radius:12px;overflow:hidden}
+.totals{justify-content:space-around;padding:15px;background:#13212d;border-bottom:1px solid #304659}
+.totals div{padding:0 8px;font-size:13px;color:#a1b7c7}
+strong{display:block;color:#eff8ff;font-size:21px;letter-spacing:-.4px}
+canvas{width:100%;height:clamp(355px,54vh,660px);display:block;cursor:crosshair;touch-action:pan-y}
+button{border:1px solid #415b71;color:#c7deec;font:inherit;border-radius:7px;padding:6px 12px;background:#101d27;cursor:pointer}
+button:hover,button:focus-visible{background:#223a4c}
+button:disabled{opacity:.55;cursor:auto}
+output{display:block;background:#142535;padding:10px 20px;font-size:14px;border-top:1px solid #294054;min-height:44px}
+small{color:#a0b7ca}
+</style>
+<main>
+<header><h1>Process activity</h1><nav>
+<button id="pause">Longest interval without reads</button>
+<button id="drop">Largest memory drop</button>
+<button id="full">Full run</button>
+</nav></header>
+<p>Each interval covers one checker process. Drag to zoom, double-click to reset, or focus the plot and use the arrow keys.</p>
+<section>
+<div class="totals">
+<div>Observed interval<strong id="time"></strong></div>
+<div>Mean logical CPUs<strong id="cpu"></strong></div>
+<div>Highest working set sample<strong id="ram"></strong></div>
+<div>Bytes read in interval<strong id="read"></strong></div>
+</div>
+<canvas id="chart" tabindex="0" aria-label="CPU use, working set and cumulative reads against elapsed time"></canvas>
+<output id="info"></output>
+</section>
+<p><small>Time starts at the first sample. CPU use is the change in process CPU time divided by elapsed time. Reads include cached data. The working set line connects observations. Dots mark higher samples inside grouped intervals. These counters cannot identify a particular proof, core or reason for a wait.</small></p>
+</main>
+<script>
+"use strict";
+const [capacity,rows]=/*PROCESS_DATA*/;
+const el=id=>document.getElementById(id),canvas=el("chart"),ctx=canvas.getContext("2d");
+const gib=n=>(n/2**30).toFixed(2)+" GiB",seconds=n=>n.toLocaleString("en-US",{maximumFractionDigits:2})+" s";
+const colors=["#72c2ff","#57d9b7","#dbacff"],labels=["Logical CPUs","Working set","Cumulative reads"];
+const message="Point at the plot or use ← and → to inspect a sample.";
+let lo=0,hi=rows.length,focus=-1,anchor=null,left,right,x,scales;
+function show(a,b){
+  lo=a;hi=b;focus=-1;anchor=null;
+  let dt=0,cpu=0,peak=0,maxCPU=capacity;
+  for(const [a,b,c,r,s,m,n,h] of rows.slice(lo,hi)){
+    dt+=b-a;cpu+=c;peak=Math.max(peak,h);maxCPU=Math.max(maxCPU,c/(b-a));
+  }
+  const start=rows[lo],end=rows[hi-1];
+  scales=[maxCPU,peak,Math.max(1,end[4])];
+  el("time").textContent=seconds(start[0])+" – "+seconds(end[1]);
+  el("cpu").textContent=(cpu/dt).toFixed(2)+" / "+capacity;
+  el("ram").textContent=gib(peak);
+  el("read").textContent=gib(end[4]-start[3]);
+  el("full").disabled=hi-lo===rows.length;draw();
+}
+function draw(){
+  const w=canvas.clientWidth,h=canvas.clientHeight,dpr=window.devicePixelRatio||1;
+  canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);ctx.scale(dpr,dpr);
+  const small=w<660;
+  ctx.font=(small?"11":"13")+"px system-ui";
+  const start=rows[lo][0],end=rows[hi-1][1],step=(h-34)/3;
+  left=small?84:131;right=w-20;
+  x=t=>left+(right-left)*(t-start)/(end-start);
+  const ticks=Math.max(1,Math.floor((right-left)/100));
+  for(let i=0;i<=ticks;i++){
+    const t=start+(end-start)*i/ticks;
+    ctx.fillStyle="#a0b7ca";ctx.textAlign=i===ticks?"right":i?"center":"left";
+    ctx.fillText(seconds(t),x(t),h-10);ctx.fillStyle="#243340";ctx.fillRect(x(t),13,1,h-44);
+  }
+  for(let lane=0;lane<3;lane++){
+    const floor=lane===2&&lo>0&&rows[lo][3]<scales[2]?rows[lo][3]:0;
+    const base=step*(lane+1)-4,y=n=>base-(step-27)*(n-floor)/(scales[lane]-floor);
+    ctx.textAlign="right";ctx.fillStyle=colors[lane];
+    ctx.fillText(small?["CPUs","Resident","Reads"][lane]:labels[lane],left-10,base-step+29);
+    ctx.fillStyle="#a0b7ca";
+    ctx.fillText(lane?gib(scales[lane]):scales[lane].toFixed(1),left-10,base-step+48);
+    ctx.fillText(floor?gib(floor):"0",left-10,base);
+    ctx.fillStyle="#385063";ctx.fillRect(left,base,right-left,1);
+    ctx.strokeStyle=colors[lane];ctx.fillStyle=colors[lane]+"1c";ctx.lineWidth=1.6;
+    ctx.beginPath();
+    for(let i=lo;i<hi;i++){
+      const [a,b,c,r,s,m,n]=rows[i],cpu=c/(b-a);
+      if(i===lo||lane===0)ctx[i===lo?"moveTo":"lineTo"](x(a),y([cpu,m,r][lane]));
+      ctx.lineTo(x(b),y([cpu,n,s][lane]));
+    }
+    ctx.stroke();ctx.lineTo(right,base);ctx.lineTo(left,base);ctx.fill();
+    if(lane===1){
+      ctx.fillStyle=colors[1];
+      for(let i=lo;i<hi;i++){
+        const [a,b,,,,m,n,v]=rows[i];
+        if(v>Math.max(m,n)){ctx.beginPath();ctx.arc(x((a+b)/2),y(v),2,0,2*Math.PI);ctx.fill()}
+      }
+    }
+  }
+  if(focus<lo||focus>=hi){el("info").textContent=message;return}
+  const [a,b,c,r,s,m,n,v]=rows[focus];
+  const p=anchor===null?focus:anchor;
+  const l=x(rows[Math.min(focus,p)][0]),rgt=x(rows[Math.max(focus,p)][1]);
+  ctx.fillStyle="#c1e8ff2c";ctx.fillRect(l,9,Math.max(2,rgt-l),h-39);
+  el("info").textContent=[seconds(a)+" – "+seconds(b), (c/(b-a)).toFixed(3)+" CPUs",gib(m)+" → "+gib(n),
+    "High "+gib(v),"Read "+(s-r).toLocaleString("en-US")+" B","Total "+gib(s)].join("   ·   ");
+}
+function index(evt){
+  let a=lo,b=hi-1;
+  while(a<b){const mid=(a+b)>>1;if(x(rows[mid][1])<evt.offsetX)a=mid+1;else b=mid}
+  return a;
+}
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);anchor=focus=index(e);draw()};
+canvas.onpointermove=e=>{const i=index(e);if(i!==focus){focus=i;draw()}};
+canvas.onpointerup=e=>{
+  if(anchor===null)return;
+  const i=index(e),j=anchor;anchor=null;
+  if(i!==j)show(Math.min(i,j),Math.max(i,j)+1);else draw();
+};
+canvas.onpointercancel=()=>{anchor=null;draw()};
+canvas.onkeydown=e=>{
+  if(e.key==="Escape")show(0,rows.length);
+  if(["ArrowLeft","ArrowRight"].includes(e.key)){
+    e.preventDefault();focus=Math.min(hi-1,Math.max(lo,focus+(e.key==="ArrowLeft"?-1:1)));draw();
+  }
+};
+canvas.ondblclick=el("full").onclick=()=>show(0,rows.length);
+let longest=0,run=0,span=null,drop=0,fall=0,steepest=null;
+for(let i=0;i<rows.length;i++){
+  const [a,b,,r,s,m,n]=rows[i];
+  if(r!==s)run=i+1;
+  else if(b-rows[run][0]>longest){longest=b-rows[run][0];span=[run,i+1]}
+  if(m<=n)fall=i+1;
+  else if(rows[fall][5]-n>drop){drop=rows[fall][5]-n;steepest=[fall,i]}
+}
+el("pause").disabled=!span;el("pause").onclick=()=>show(...span);
+el("drop").disabled=!steepest;
+el("drop").onclick=()=>{
+  const [a,b]=steepest;
+  show(Math.max(0,a-2),Math.min(rows.length,b+3));focus=b;draw();
+};
+window.onresize=draw;show(0,rows.length);
+</script>
+</html>
