@@ -56,6 +56,7 @@ class Trace:
     def __init__(self, report, cores, source):
         self.cases = sorted(report["results"], key=lambda r: r["start_seconds"])
         self.duration = round(report["elapsed_seconds"] * 1e6)
+        self.duration_ns = round(report["elapsed_seconds"] * 1e9)
         self.cpus = {cpu for _, siblings in cores for cpu in siblings}
         self.cores = cores
         self.source = source
@@ -193,6 +194,32 @@ def records(lines):
         yield event
 
 
+def occupancy_bounds(duration_ns, cpus, edges, intervals):
+    """Bound missing checker service and runnable demand before display rounding."""
+    for tail in intervals:
+        edges.extend(((tail["start_ns"], 0, 0, 1), (tail["end_ns"], 0, 0, -1)))
+    edges.append((duration_ns, 0, 0, 0))
+    run = ready = unknown = last = 0
+    gap_min = gap_max = short_min = short_max = 0
+    for t, running_delta, ready_delta, tail_delta in sorted(edges):
+        dt = t - last
+        if dt < 0 or t > duration_ns or (dt and not 0 <= run <= cpus):
+            raise ValueError("invalid scheduler interval for occupancy bounds")
+        # One unfinished thread can fill at most one lane, and only during
+        # its own interval. Spare runnable threads cover shortfall first.
+        gap = cpus - run
+        short = max(0, gap - ready)
+        gap_min += dt * max(0, gap - unknown)
+        gap_max += dt * gap
+        short_min += dt * max(0, short - unknown)
+        short_max += dt * short
+        run += running_delta
+        ready += ready_delta
+        unknown += tail_delta
+        last = t
+    return dict(capacity_gap_ns=[gap_min, gap_max], shortfall_ns=[short_min, short_max])
+
+
 def linux(trace, start, lines, *, inlines=None, bound_exits=False):
     origin = round(start * 1e9)
     # All lifecycle and switch events are on CLOCK_MONOTONIC. FORK runs
@@ -200,6 +227,7 @@ def linux(trace, start, lines, *, inlines=None, bound_exits=False):
     active, stopped, stack = {}, {}, {}
     owners, interrupted = {}, {}
     observed, censored, closed = Counter(), [], set()
+    edges = []
     for pid, tid, cpu, stamp, event, raw in records(lines):
         key = pid, tid
         # A per-task EXIT records lifetime and can trail the last switch.
@@ -233,7 +261,7 @@ def linux(trace, start, lines, *, inlines=None, bound_exits=False):
             if proc == pid:
                 i = trace.thread(pid, child, "Checker" if parent == proc else "Worker")
                 closed.discard((pid, child))  # TID reuse starts a new lifetime
-                stopped[i] = t, "new", "Fork to first dispatch"
+                stopped[i] = stamp, "new", "Fork to first dispatch"
             continue
         if key not in trace.live:
             if key in closed:
@@ -289,7 +317,9 @@ def linux(trace, start, lines, *, inlines=None, bound_exits=False):
                 trace.errors["unmatched switch in"] += 1
                 continue
             off, reason, site = stopped.pop(i)
-            trace.span(i, off, t, -1, reason, site)
+            trace.span(i, round((off - origin) / 1000), t, -1, reason, site)
+            if bound_exits and reason == "ready":
+                edges.extend(((off - origin, 0, 1, 0), (stamp - origin, 0, -1, 0)))
             active[i] = stamp, cpu, switch_in
             owners[cpu] = i
         elif event.startswith(("PERF_RECORD_SWITCH OUT", "PERF_RECORD_EXIT")):
@@ -338,13 +368,14 @@ def linux(trace, start, lines, *, inlines=None, bound_exits=False):
             trace.span(i, round((on - origin) / 1000), t, cpu)
             if bound_exits:
                 observed[cpu] += stamp - on
+                edges.extend(((on - origin, 1, 0, 0), (stamp - origin, -1, 0, 0)))
             where, frames = stack.pop(i, (None, []))
             if event.startswith("PERF_RECORD_EXIT"):
                 del trace.live[key]
             elif "preempt" in event:
-                stopped[i] = t, "ready", "Preempted"
+                stopped[i] = stamp, "ready", "Preempted"
             else:
-                stopped[i] = t, *wait_reason(frames if where == cpu else [])
+                stopped[i] = stamp, *wait_reason(frames if where == cpu else [])
     if censored:
         if any(r.get("attempts") for r in trace.cases):
             raise ValueError("proof marker analysis requires a trace without censored exits")
@@ -354,7 +385,8 @@ def linux(trace, start, lines, *, inlines=None, bound_exits=False):
         trace.exit_bounds = dict(
             intervals=sorted(censored, key=lambda row: row["start_ns"]),
             censored_cpu_upper_ns=upper, observed_cpu_ns=observed.total(),
-            observed_by_cpu_ns={str(c): observed[c] for c in sorted(trace.cpus)})
+            observed_by_cpu_ns={str(c): observed[c] for c in sorted(trace.cpus)},
+            **occupancy_bounds(trace.duration_ns, len(trace.cpus), edges, censored))
     if inlines:
         inlines.expand(trace)
     if any(r.get("attempts") for r in trace.cases):

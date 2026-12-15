@@ -47,6 +47,8 @@ class BoundExits(unittest.TestCase):
         self.assertEqual(bounds["censored_cpu_upper_ns"], 200_000_498)
         self.assertEqual(bounds["observed_cpu_ns"], 10**9)
         self.assertEqual(bounds["observed_by_cpu_ns"], {"0": 10**9, "1": 0})
+        self.assertEqual(bounds["capacity_gap_ns"], [799_999_502, 10**9])
+        self.assertEqual(bounds["shortfall_ns"], bounds["capacity_gap_ns"])
         self.assertEqual(bounds["intervals"][0]["conflict_tid"], 78)
         self.assertEqual([span for span in data["spans"] if span[4] == "run"],
                          [[0, 1_000_000, 0, 0, "run", 0]])
@@ -61,6 +63,7 @@ class BoundExits(unittest.TestCase):
                .replace("260000000", "100000004").replace("300000499", "100000005"))
         data = self.decode(raw).data()
         self.assertEqual(data["exit_bounds"]["censored_cpu_upper_ns"], 4)
+        self.assertEqual(data["exit_bounds"]["capacity_gap_ns"], [999_999_996, 10**9])
         classify_samples(data)
         self.assertEqual([p[5] for p in data["samples"] if p[0] == 100_000],
                          ["unknown", "unknown"])
@@ -74,7 +77,20 @@ class BoundExits(unittest.TestCase):
 8/9 [001] 900.300""")
         bounds = self.decode(raw).data()["exit_bounds"]
         self.assertEqual(bounds["censored_cpu_upper_ns"], 200_000_498 + 60_000_000)
+        # The process occupies CPU 0 throughout. Both unknown threads
+        # together can only cover CPU 1 during the overlap.
+        self.assertEqual(bounds["capacity_gap_ns"], [799_999_502, 10**9])
+        self.assertEqual(bounds["shortfall_ns"], bounds["capacity_gap_ns"])
         self.assertEqual([i["conflict_tid"] for i in bounds["intervals"]], [10, 78])
+
+    def test_preemption_covers_runnable_demand_but_leaves_a_cpu_free(self):
+        raw = self.raw.replace("8/9 [001] 900.200", """\
+8/8 [000] 900.120000001: PERF_RECORD_SWITCH OUT preempt
+8/8 [000] 900.160000003: PERF_RECORD_SWITCH IN
+8/9 [001] 900.200""")
+        bounds = self.decode(raw).data()["exit_bounds"]
+        self.assertEqual(bounds["capacity_gap_ns"], [839_999_504, 1_040_000_002])
+        self.assertEqual(bounds["shortfall_ns"], [799_999_502, 10**9])
 
     def test_no_other_uncertainty_is_accepted(self):
         for old, new in (
@@ -122,6 +138,7 @@ class BoundExits(unittest.TestCase):
             page = directory / "timeline.html"
             data = read_timeline(page)
             self.assertEqual(data["exit_bounds"], stats["exit_bounds"])
+            self.assertIn("Time outside the checker", page.read_text())
             self.assertNotIn("gap_slices", data)
             self.assertNotIn("scheduled_s", stats)
             self.assertNotIn("shortfall_s", stats)

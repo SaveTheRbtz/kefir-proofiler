@@ -132,6 +132,14 @@ async function start(){
     label(pane,"div","Up to "+bounds.censored_cpu_upper_ns.toLocaleString()+
       " ns of CPU time omitted across all exports. Amber bands mark intervals with unknown occupancy. "+
       "Only observed runs contribute to CPU totals. Gap and tail rankings are unavailable.");
+    if(bounds.capacity_gap_ns && bounds.shortfall_ns){
+      // Round outward so a short unknown interval stays visible.
+      const span=([low,high])=>
+        (Math.floor(low/1e6)/1000).toFixed(3)+"–"+(Math.ceil(high/1e6)/1000).toFixed(3);
+      label(pane,"div","Time outside the checker across all logical CPUs · "+
+        span(bounds.capacity_gap_ns)+" CPU-s. Too few running or ready threads · "+
+        span(bounds.shortfall_ns)+" CPU-s.");
+    }
     for(const r of bounds.intervals){
       const btn=label(pane,"button",r.name+" · TID "+r.tid+" · Inspect");
       btn.title="Last dispatch on CPU "+r.start_cpu+" at "+r.start_ns+" ns. "+

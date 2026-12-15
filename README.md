@@ -420,6 +420,19 @@ overlapping threads separately. See `exit_bounds.censored_cpu_upper_ns`
 for the total, `observed_cpu_ns` for the retained runs and `intervals`
 for each dispatch, conflict and exit.
 
+Use the two ranges in the banner to judge whether those missing switches
+could change your conclusion. **Time outside the checker** counts unused
+checker capacity across all logical CPUs. Other programs may be running
+then. **Too few running or ready threads** counts the part that even
+immediate dispatch of every visibly ready thread could not fill.
+
+For example, two unknown threads on a machine with one free lane could
+fill at most that lane during their overlap. Proofiler applies that limit
+between each pair of scheduler events. The ranges give worst-case bounds
+for this recording. They do not measure run-to-run variation. Find both
+endpoints in CPU nanoseconds in `exit_bounds.capacity_gap_ns` and
+`exit_bounds.shortfall_ns`.
+
 If an exit was omitted, gap and tail rankings, proof marker analysis,
 `account`, `budget` and `compare` are unavailable. You can still use
 `coverage` to count samples. Other missing switches, lost events and

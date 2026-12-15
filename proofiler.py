@@ -179,6 +179,10 @@ def main():
                 if bounds:
                     print(f'{len(bounds["intervals"])} censored exits, '
                           f'at most {bounds["censored_cpu_upper_ns"]:,} ns of unobserved CPU time')
+                    for key, label in (("capacity_gap_ns", "Outside the checker"),
+                                       ("shortfall_ns", "Too few running or ready threads")):
+                        low, high = bounds[key]
+                        print(f"{label} · {low:,}–{high:,} CPU-ns")
                 print("Open", (args.directory / "timeline.html").resolve().as_uri())
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
