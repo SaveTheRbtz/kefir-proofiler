@@ -433,10 +433,32 @@ for this recording. They do not measure run-to-run variation. Find both
 endpoints in CPU nanoseconds in `exit_bounds.capacity_gap_ns` and
 `exit_bounds.shortfall_ns`.
 
-If an exit was omitted, gap and tail rankings, proof marker analysis,
-`account`, `budget` and `compare` are unavailable. You can still use
-`coverage` to count samples. Other missing switches, lost events and
-ambiguous thread identities still require a fresh recording.
+### Compare recordings with missing exits
+
+When either recording has missing exits, request a range for each change.
+
+```sh
+python3 proofiler.py compare recordings/before recordings/after --bound-exits --html comparison.html
+```
+
+Each row gives the recorded CPU-seconds before and after, followed by
+the change. A wholly negative range means the gap shrank even under
+the least favorable placement of the missing work. If it includes zero,
+these recordings alone leave the direction open. Use repeated timing
+pairs to measure run-to-run variation.
+
+The comparison uses the two endpoints above. For a complete recording
+it uses the single total in the summary at microsecond precision. For
+**Gap with ready work**, subtract the shortfall from time outside the
+checker. The resulting range can include combinations of endpoints
+that cannot occur together. Open either recording to inspect the
+affected threads.
+
+Without `--bound-exits`, comparison requires two complete recordings.
+An omitted exit still prevents gap and tail rankings, proof marker
+analysis, `account` and `budget`. You can use `coverage` to count
+samples. Other missing switches, lost events and ambiguous thread
+identities still require a fresh recording.
 
 ## Help and privacy
 

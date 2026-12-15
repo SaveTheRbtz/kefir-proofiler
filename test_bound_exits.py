@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """One opt-in exception to strict Linux switch accounting."""
+from contextlib import redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
@@ -155,3 +156,42 @@ class BoundExits(unittest.TestCase):
             (directory / "windows.json").touch()
             with self.assertRaisesRegex(ValueError, "Linux"):
                 render(directory, bound_exits=True)
+
+    def test_compare_missing_exits_keeps_bounds_and_validates_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first, last = root / "old #1", root / "new"
+            page = root / "pair.html"
+            for d in (first, last):
+                d.mkdir()
+                with patch("prooftrace.read_linux", return_value=self.decode(self.raw)):
+                    render(d, bound_exits=True)
+                (d / "cores.json").write_text('[["Core",[0,1]]]')
+                report = dict(arena="same", checker_sha256="image",
+                              results=[dict(name="proof", outcome="accept")])
+                (d / "arena.json").write_text(json.dumps(report))
+            with redirect_stdout(StringIO()) as log:
+                compare(first, last, bound_exits=True, html=page)
+                with self.assertRaises(FileExistsError):
+                    compare(first, last, bound_exits=True, html=page)
+            text = page.read_text(encoding="utf8")
+            self.assertIn("old%20%231/timeline.html", text)
+            self.assertIn("[-0.200000498, +0.200000498]", text)
+            self.assertIn("[0.000000000, 0.200000498]", log.getvalue())
+            self.assertNotIn("Largest unfilled gaps", text)
+
+            clean = self.raw.replace("77/78 [001]", "77/78 [002]")
+            with patch("prooftrace.read_linux", return_value=self.decode(clean)):
+                render(first)
+            with redirect_stdout(StringIO()) as log:
+                compare(first, last, bound_exits=True)
+                compare(last, first, bound_exits=True)
+            self.assertIn("[-0.000000498, +0.200000000]", log.getvalue())
+            self.assertIn("[-0.200000000, +0.000000498]", log.getvalue())
+
+            bad = root / "bad.html"
+            report["results"][0]["outcome"] = "reject"
+            (last / "arena.json").write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "different inputs"):
+                compare(first, last, html=bad, bound_exits=True)
+            self.assertFalse(bad.exists())

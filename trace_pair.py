@@ -77,6 +77,64 @@ def write(output, left, right, a, b):
     scale = n * max(a["wall_s"], b["wall_s"])
     cards = [panel(label, timeline_link(folder, output), stats, scale)
              for label, folder, stats in (("Before", left, a), ("After", right, b))]
+    intro = (f"Seconds of elapsed time · Divide each component in CPU-seconds by {n} logical CPUs.")
+    note = ("Bars use a common time scale. Gap links open all cores at that interval and name the busiest "
+            "checker there. Sample counts can include inlined work and can be affected by throttling.")
+    write_page(output, a["cases"], intro, rows, cards, note)
+
+
+def capacity_ranges(stats):
+    """Bounds on recorded totals, in CPU nanoseconds. No per-thread attribution."""
+    if bounds := stats.get("exit_bounds"):
+        gap = bounds["capacity_gap_ns"]
+        short = bounds["shortfall_ns"]
+        if not (0 <= short[0] <= short[1] <= gap[1] and short[0] <= gap[0] <= gap[1]):
+            raise ValueError("invalid capacity bounds")
+    else:
+        # A complete Linux summary records integer microseconds as seconds.
+        gap = [round(stats["capacity_gap_s"] * 1e6) * 1000] * 2
+        short = [round(stats["shortfall_s"] * 1e6) * 1000] * 2
+    # Gap and shortfall may move together. Independent endpoints give
+    # a conservative enclosure even when the extrema cannot coincide.
+    ready = (max(0, gap[0] - short[1]), gap[1] - short[0])
+    return gap, short, ready
+
+
+def compare_bounds(left, right, a, b, output):
+    """Report only the quantities the two recordings can support."""
+    def display(pair, signed=False):
+        def seconds(x):
+            sign = "-" if x < 0 else "+" if signed and x else ""
+            whole, frac = divmod(abs(x), 10**9)
+            return f"{sign}{whole}.{frac:09d}"
+        lo, hi = pair
+        return seconds(lo) if lo == hi else f"[{seconds(lo)}, {seconds(hi)}]"
+
+    names = ["Outside the checker", "Too few running or ready threads", "Gap with ready work"]
+    rows = []
+    print("Recorded CPU-seconds · bounds for missing exits · after minus before")
+    for name, x, y in zip(names, capacity_ranges(a), capacity_ranges(b), strict=True):
+        delta = y[0] - x[1], y[1] - x[0]
+        values = display(x), display(y), display(delta, signed=True)
+        print(name, *values, sep="  ")
+        rows.append(f"<tr><th>{name}</th>" + "".join(f"<td>{v}</td>" for v in values) + "</tr>")
+    if output is None:
+        return
+    cards = []
+    for label, directory, stats in (("Before", left, a), ("After", right, b)):
+        href = timeline_link(directory, output)
+        count = len(stats.get("exit_bounds", {}).get("intervals", []))
+        cards.append(f'<section><h2><a href="{href}">{label} ↗</a> · {stats["wall_s"]:.3f} s</h2>'
+                     f'{escape(stats["binary"][:12])} · {count} censored exits</section>')
+    intro = ("CPU-seconds · Ranges cover missing exits in these recordings. "
+             "A change spanning zero leaves the direction uncertain.")
+    note = ("The smallest change subtracts the largest before value from the smallest after value. "
+            "Gap with ready work subtracts shortfall from time outside the checker. "
+            "Its range can be conservative. Open either timeline to inspect missing switches.")
+    write_page(output, a["cases"], intro, rows, cards, note)
+
+
+def write_page(output, cases, intro, rows, cards, note):
     with output.open("x", encoding="utf-8") as page:
         page.write(f"""<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -93,10 +151,9 @@ section p{{font:13px/1.5 monospace}} .bar{{display:flex;height:16px;margin-top:1
 .scheduled_s{{color:#43ccb6}} .gap_with_ready_s{{color:#f1b353}} .shortfall_s{{color:#ed8489}}
 i{{background:currentColor}}
 </style>
-<header>KEFIR PROOFILER　/　{int(a["cases"])} {"EXPORT" if a["cases"] == 1 else "EXPORTS"}</header><h1>Compare proof timelines</h1>
-<p>Seconds of elapsed time · Divide each component in CPU-seconds by {n} logical CPUs.
+<header>KEFIR PROOFILER　/　{int(cases)} {"EXPORT" if cases == 1 else "EXPORTS"}</header><h1>Compare proof timelines</h1>
+<p>{intro}
 One recording per setting. Use separate timing pairs to estimate speedups.</p>
-<table><tr><th>Component</th><th>Before</th><th>After</th><th>Change</th></tr>{"".join(rows)}</table>
+<div style="overflow-x:auto"><table><tr><th>Component</th><th>Before</th><th>After</th><th>Change</th></tr>{"".join(rows)}</table></div>
 <main>{"".join(cards)}</main>
-<p>Bars use a common time scale. Gap links open all cores at that interval and name the busiest
-checker there. Sample counts can include inlined work and can be affected by throttling.</p></html>""")
+<p>{note}</p></html>""")

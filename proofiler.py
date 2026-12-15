@@ -47,7 +47,7 @@ def coverage(timeline, symbols, stream):
         out.writerow([case[0], *(row[k] for k in columns)])
 
 
-def compare(left, right, *, html=None):
+def compare(left, right, *, html=None, bound_exits=False):
     """Compare two diagnostic captures without treating samples as replicates."""
     def load(directory):
         def read(name):
@@ -55,9 +55,13 @@ def compare(left, right, *, html=None):
         if (directory / "slice.json").exists():
             raise ValueError("comparison requires two complete recordings")
         stats = read("summary.json")
-        if stats.get("exit_bounds"):
-            raise ValueError("comparison requires two recordings without censored exits")
-        stats.setdefault("shortfall_s", stats["capacity_gap_s"] - stats["gap_with_ready_s"])
+        if bounds := stats.get("exit_bounds"):
+            if not bound_exits:
+                raise ValueError("censored exits in comparison, use --bound-exits for ranges")
+            cpus = bounds["observed_by_cpu_ns"].keys()
+        else:
+            stats.setdefault("shortfall_s", stats["capacity_gap_s"] - stats["gap_with_ready_s"])
+            cpus = stats["by_cpu_s"].keys()
         if (directory / "windows.json").exists():
             report = read("windows.json")
             workload = report["input_sha256"], report["report"]["outcome"]
@@ -67,11 +71,15 @@ def compare(left, right, *, html=None):
                         sorted((r["name"], r["outcome"]) for r in report["results"]))
         if report["checker_sha256"] != stats["binary"]:
             raise ValueError("stale timeline summary")
-        return stats, workload
+        return stats, (workload, cpus)
     a, expected = load(left)
     b, actual = load(right)
-    if expected != actual or a["by_cpu_s"].keys() != b["by_cpu_s"].keys():
+    if expected != actual:
         raise ValueError("different inputs, outcomes or CPUs")
+    if a.get("exit_bounds") or b.get("exit_bounds"):
+        from trace_pair import compare_bounds
+        compare_bounds(left, right, a, b, html)
+        return
     if html is not None:
         import trace_pair
         trace_pair.write(html, left, right, a, b)
@@ -136,6 +144,8 @@ def main():
     pair = commands.add_parser("compare", help="compare two already rendered captures")
     pair.add_argument("left", type=Path, help="before folder")
     pair.add_argument("right", type=Path, help="after folder")
+    pair.add_argument("--bound-exits", action="store_true",
+                      help="allow ranges for recordings rendered with missing exit switches")
     pair.add_argument("--html", type=Path, help="write a new comparison page with links to both timelines")
     service = commands.add_parser("service", help="plot CPU, working set and reads for a single process")
     service.add_argument("samples", type=Path, help="Windows process samples or an interval CSV")
@@ -163,7 +173,7 @@ def main():
             budget(read_timeline(args.timeline), args.target, args.factor, args.phases, sys.stdout,
                    under=args.under, idle_cpu=args.idle_cpu, **costs)
         elif args.action == "compare":
-            compare(args.left, args.right, html=args.html)
+            compare(args.left, args.right, html=args.html, bound_exits=args.bound_exits)
             if args.html:
                 print("Open", args.html.resolve().as_uri())
         else:
