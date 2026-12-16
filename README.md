@@ -115,6 +115,30 @@ shows the cumulative total and rescales when you zoom in. A flat line
 can include CPU-intensive work.
 Use a short ETW recording to identify the thread or function.
 
+### Compare short profiles during a long check
+
+Give the start of each live ETW capture **in seconds on the process plot**.
+For raw JSON, zero is the first process sample. Subtract that sample’s
+time if your offsets start at process launch.
+
+~~~sh
+python3 proofiler.py service samples.json --cpus 24 --html activity.html \
+    --capture 142.5 early/timeline.html --capture 861.2 late/timeline.html \
+    --symbol env_at --symbol wide_evaluation_read_key
+~~~
+
+Select a time under **CPU samples by capture** to zoom to its amber band.
+If the running count stays near one and ready stays near zero, compare
+the stacks to see what that thread was doing. Each symbol column counts
+samples containing that text on the visible stack. A sample can appear in
+several columns. Check **With callers** before interpreting a low count.
+
+Use disjoint captures from the same live process. Proofiler checks that
+the captures agree on the executable, process ID and CPU count. The process
+series has no ID, so verify its origin and offsets yourself. The page
+includes the totals and search terms. It leaves the original timelines
+on your computer.
+
 ### See through inlining on Linux
 
 An optimized check can spend time in a helper without making a call to it.

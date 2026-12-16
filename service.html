@@ -17,11 +17,22 @@ section{background:#101d27;border:1px solid #314558;border-radius:12px;overflow:
 .totals div{padding:0 8px;font-size:13px;color:#a1b7c7}
 strong{display:block;color:#eff8ff;font-size:21px;letter-spacing:-.4px}
 canvas{width:100%;height:clamp(355px,54vh,660px);display:block;cursor:crosshair;touch-action:pan-y}
+main:has(#profiles:not([hidden])) canvas{height:clamp(320px,38vh,410px)}
 button{border:1px solid #415b71;color:#c7deec;font:inherit;border-radius:7px;padding:6px 12px;background:#101d27;cursor:pointer}
 button:hover,button:focus-visible{background:#223a4c}
 button:disabled{opacity:.55;cursor:auto}
 output{display:block;background:#142535;padding:10px 20px;font-size:14px;border-top:1px solid #294054;min-height:44px}
 small{color:#a0b7ca}
+h2{font-size:19px;margin:24px 0 0}
+.table{overflow:auto}
+table{border-collapse:collapse;width:100%;text-align:right;white-space:nowrap}
+th,td{padding:8px 14px;border-bottom:1px solid #2b4152}
+th{font-weight:500;font-size:14px;color:#c3d3e0}
+th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:#101d27}
+thead th,thead th:first-child{background:#192c3b}
+td button{color:#ffd69c;border-color:#825f3d;font-size:14px}
+td.hit{background:linear-gradient(to right,#204a5f var(--width),#101d27 var(--width))}
+@media(max-width:660px){th,td{padding:6px 8px}td button{padding:5px;font-size:13px}}
 </style>
 <main>
 <header><h1>Process activity</h1><nav>
@@ -41,10 +52,20 @@ small{color:#a0b7ca}
 <output id="info"></output>
 </section>
 <p><small>Time starts at the first sample. CPU use is the change in process CPU time divided by elapsed time. Reads include cached data. The working set line connects observations. Dots mark higher samples inside grouped intervals. These counters cannot identify a particular proof, core or reason for a wait.</small></p>
+<div id="profiles" hidden>
+<h2>CPU samples by capture</h2>
+<p>Amber bands mark recorded windows. Select a time to zoom. Running and ready show average thread counts in each window.</p>
+<section class="table"><table aria-label="Live CPU captures">
+<thead><tr id="columns"><th>Time</th><th>Running</th><th>Ready</th><th>Samples</th><th>With callers</th></tr></thead>
+<tbody id="captures"></tbody>
+</table></section>
+<p id="bounded" hidden><small>≈ marks windows where CPU samples bound at least one running interval because a switch was missing.</small></p>
+<p id="explain"><small>Each percentage counts samples with the named text anywhere on the visible stack, once per sample. Columns can overlap. Missing callers can hide matches. Each result applies only to its recorded window.</small></p>
+</div>
 </main>
 <script>
 "use strict";
-const [capacity,rows]=/*PROCESS_DATA*/;
+const [capacity,rows,profiles,symbols]=/*PROCESS_DATA*/;
 const el=id=>document.getElementById(id),canvas=el("chart"),ctx=canvas.getContext("2d");
 const gib=n=>(n/2**30).toFixed(2)+" GiB",seconds=n=>n.toLocaleString("en-US",{maximumFractionDigits:2})+" s";
 const colors=["#72c2ff","#57d9b7","#dbacff"],labels=["Logical CPUs","Working set","Cumulative reads"];
@@ -103,6 +124,12 @@ function draw(){
       }
     }
   }
+  for(const [a,b] of profiles){
+    if(b<=start||a>=end)continue;
+    const l=x(Math.max(a,start)),width=Math.max(2,x(Math.min(end,b))-l);
+    ctx.fillStyle="#ffc37229";ctx.fillRect(l,10,width,h-40);
+    ctx.fillStyle="#ffc372";ctx.fillRect(l,8,width,4);
+  }
   if(focus<lo||focus>=hi){el("info").textContent=message;return}
   const [a,b,c,r,s,m,n,v]=rows[focus];
   const p=anchor===null?focus:anchor;
@@ -145,6 +172,31 @@ el("drop").onclick=()=>{
   const [a,b]=steepest;
   show(Math.max(0,a-2),Math.min(rows.length,b+3));focus=b;draw();
 };
+if(profiles.length){
+  el("profiles").hidden=false;
+  el("explain").hidden=!symbols.length;
+  for(const symbol of symbols){
+    const th=document.createElement("th");th.textContent=symbol;el("columns").append(th);
+  }
+  for(const [a,b,run,ready,count,callers,bounded,...hits] of profiles){
+    const row=el("captures").insertRow(),button=document.createElement("button");
+    button.textContent=seconds(a)+" – "+seconds(b);
+    button.onclick=()=>{
+      const first=rows.findIndex(v=>v[1]>a),last=rows.findIndex(v=>v[1]>=b);
+      show(Math.max(0,first-1),Math.min(rows.length,last+2));
+    };
+    row.insertCell().append(button);
+    if(bounded)el("bounded").hidden=false;
+    for(const val of [run,ready])row.insertCell().textContent=(bounded?"≈ ":"")+(val>0&&val<.001?"<0.001":val.toFixed(3));
+    for(const val of [count,callers])row.insertCell().textContent=val.toLocaleString("en-US");
+    for(const n of hits){
+      const cell=row.insertCell(),share=100*n/count;
+      cell.className="hit";cell.style.setProperty("--width",share+"%");
+      cell.textContent=n&&share<.1?"<0.1%":share.toFixed(1)+"%";
+      cell.title=n+" of "+count+" samples";
+    }
+  }
+}
 window.onresize=draw;show(0,rows.length);
 </script>
 </html>

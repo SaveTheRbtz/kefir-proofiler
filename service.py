@@ -4,6 +4,8 @@ import csv
 import json
 from pathlib import Path
 
+from budget import stack_hits
+
 
 def valid(value):
     return type(value) in (int, float) and 0 <= value < 2**64
@@ -59,14 +61,67 @@ def intervals(path):
     return result
 
 
-def write(path, cpus, output):
+def profile_rows(captures, symbols, load, rows, cpus, output):
+    """Keep only per-window totals. Start times use the process plot's clock."""
+    if symbols and not captures:
+        raise ValueError("--symbol needs at least one --capture")
+    if captures and load is None:
+        raise ValueError("provide a timeline reader for captures")
+    if len(set(symbols)) != len(symbols) or not all(symbols):
+        raise ValueError("choose distinct, nonempty stack fragments")
+    result = []
+    identity = None
+    for start, path in sorted(captures):
+        if path.resolve() == output.resolve():
+            raise ValueError("choose an output separate from each capture")
+        data = load(path)
+        source, _, note = data["source"].partition(" · ")
+        if source != "Windows ETW (live)" or len(data["cases"]) != 1:
+            raise ValueError("expected a live ETW recording of a single checker")
+        current = (data["binary"], data["cases"][0][1])
+        if identity is not None and current != identity:
+            raise ValueError("captures must have the same checker image and process ID")
+        identity = current
+        if sum(len(group) for _, group in data["cores"]) != cpus:
+            raise ValueError("capture has a different logical CPU count")
+        duration = data["duration"]
+        end = start + duration / 1e6
+        if not (duration > 0 and rows[0][0] <= start < end <= rows[-1][1]):
+            raise ValueError("capture outside process timeline")
+        if result and start < result[-1][1]:
+            raise ValueError("overlapping captures")
+        run = ready = 0
+        for a, b, _, _, state, _ in data["spans"]:
+            if state == "run":
+                run += b - a
+            elif state == "ready":
+                ready += b - a
+        samples = data["samples"]
+        counts = dict.fromkeys(symbols, 0)
+        if symbols:
+            for hits in stack_hits(data, symbols):
+                for symbol in hits:
+                    counts[symbol] += 1
+        callers = sum(len(point) > 6 and bool(point[6]) for point in samples)
+        result.append([start, end, run / duration, ready / duration, len(samples),
+                       callers, bool(note), *counts.values()])
+    return result
+
+
+def write(path, cpus, output, *, captures=(), symbols=(), load=None):
     if cpus < 1:
         raise ValueError("provide a positive logical CPU count")
     if output.suffix.lower() != ".html" or output.resolve() == path.resolve():
         raise ValueError("choose a separate .html output")
     rows = intervals(path)
     page = Path(__file__).with_name("service.html").read_text(encoding="utf-8")
-    payload = json.dumps([cpus, rows], separators=(",", ":"), allow_nan=False)
+    try:
+        profiles = profile_rows(captures, symbols, load, rows, cpus, output)
+    except (KeyError, IndexError, TypeError, AttributeError) as error:
+        raise ValueError("invalid live ETW timeline") from error
+    payload = json.dumps([cpus, rows, profiles, symbols], separators=(",", ":"), allow_nan=False)
+    # Keep command-line fragments inside the JSON string, even in a script element.
+    payload = payload.replace("<", "\\u003c")
     output.write_text(page.replace("/*PROCESS_DATA*/", payload), encoding="utf-8")
     total = sum(row[1] - row[0] for row in rows)
     active = sum(row[2] for row in rows) / total

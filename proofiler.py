@@ -153,11 +153,17 @@ def main():
     service.add_argument("samples", type=Path, help="Windows process samples or an interval CSV")
     service.add_argument("--cpus", type=int, required=True, help="logical CPUs available to the checker")
     service.add_argument("--html", type=Path, required=True, help="write an offline process timeline")
+    service.add_argument("--capture", nargs=2, metavar=("START", "TIMELINE"), action="append",
+                         default=[], help="add a live ETW capture at START seconds on the plot")
+    service.add_argument("--symbol", action="append", default=[],
+                         help="show the share of CPU samples matching this stack fragment per capture")
     args = parser.parse_args()
     try:
         if args.action == "service":
             from service import write
-            write(args.samples, args.cpus, args.html)
+            captures = [(float(t), Path(path)) for t, path in args.capture]
+            write(args.samples, args.cpus, args.html, captures=captures,
+                  symbols=args.symbol, load=read_timeline)
             print("Open", args.html.resolve().as_uri())
         elif args.action == "coverage":
             coverage(args.timeline, args.symbols, sys.stdout)

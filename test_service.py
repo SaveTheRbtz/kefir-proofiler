@@ -52,3 +52,44 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             service.write(self.path, 4, self.path)
         self.assertEqual(original, self.path.read_bytes())
+
+    def profile(self, **replacement):
+        return dict({"source": "Windows ETW (live)", "cases": [["Live", 51]],
+                     "binary": "a" * 64, "cores": [["c", [0, 1, 2, 3]]],
+                     "duration": 500_000,
+                     "spans": [[0, 500_000, 0, 0, "run", 0], [0, 500_000, 1, 1, "run", 0],
+                               [0, 50_000, 2, -1, "ready", 0]],
+                     "details": ["f", "outer", "other"],
+                     "samples": [[1, 0, 1, "", 0, "", [1, 0, 1]], [9, 1, 1, "", 2, ""]]},
+                    **replacement)
+
+    def test_visible_stack_coverage_and_scheduler_time(self):
+        html = self.path.with_suffix(".html")
+        captures = [(2, Path("later")), (0.5, Path("earlier"))]
+        with redirect_stdout(io.StringIO()):
+            service.write(self.path, 4, html, captures=captures,
+                          symbols=["outer", "f", "</script>"],
+                          load=lambda p: self.profile() if p.name == "earlier" else self.profile(
+                              source="Windows ETW (live) · includes sample-bounded runs"))
+        text = html.read_text()
+        self.assertIn("[[0.5,1.0,2.0,0.1,2,1,false,1,1,0],[2,2.5,2.0,0.1,2,1,true,1,1,0]]", text)
+        self.assertIn(r'"\u003c/script>"', text)
+        self.assertNotIn("later", text)
+
+    def test_mismatched_captures_and_offsets_are_rejected(self):
+        html = self.path.with_suffix(".html")
+        a, b = Path("a"), Path("b")
+        for start, changes in [(0.99, {}), (3.51, {}), (-1, {}), (float("nan"), {}),
+                               (2, dict(cores=[])), (2, dict(cases=[["Live", 56]])),
+                               (2, dict(source="Linux")), (2, dict(binary="b" * 64))]:
+            with self.subTest(start=start, changes=changes), self.assertRaises(ValueError):
+                service.write(self.path, 4, html, captures=[(0.5, a), (start, b)],
+                              load=lambda path: self.profile(**changes if path == b else {}))
+        with self.assertRaises(ValueError):
+            service.write(self.path, 4, html, captures=[(0, html)], load=lambda _: self.profile())
+        with self.assertRaises(ValueError):
+            service.write(self.path, 4, html, symbols=["f"])
+        for read in (None, lambda _: {}, lambda _: self.profile(samples=[])):
+            with self.assertRaises(ValueError):
+                service.write(self.path, 4, html, captures=[(0, a)], symbols=["f"], load=read)
+        self.assertFalse(html.exists())
