@@ -130,6 +130,26 @@ reads and thread activity there before attributing the gap to a cause.
 The shortfall measures unused capacity relative to your target. It cannot
 predict how much sooner the check could finish.
 
+### Compare CPU use across two runs
+
+Use the same proof, CPU count and sampling interval for both checks.
+
+```sh
+python3 proofiler.py service after.json --compare before.json --cpus 24 --html pair.html
+```
+
+Open **pair.html** and change **CPU target**. The plot shows the first
+recording. The two bars below it show time spent above or below the
+target over each entire recording, even when you zoom in. They share
+a time scale. Compare **Observed** with **CPU time**. If elapsed time
+fell while CPU time grew, check for duplicated work and measure how
+much parallel execution helped. Confirm both checks finished before
+drawing a conclusion.
+
+Try a target of 90% to see how long each run sustained near-full use.
+Each sample represents the average over its interval. Use finer samples
+if an interval can hide a burst or a wait.
+
 ### Find phases that leave CPUs unused
 
 If you know when stages of a check started and ended, save their markers

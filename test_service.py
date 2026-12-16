@@ -27,6 +27,33 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn("/*PROCESS_DATA*/", html.read_text(encoding="utf-8"))
         self.assertIn("[4,[[0,1,2.0,70,70,120,250,250]", html.read_text(encoding="utf-8"))
 
+    def test_comparison_weights_elapsed_time_and_includes_the_threshold(self):
+        rows = service.intervals(self.path)
+        self.assertEqual(service.usage(rows, 4, (25, 50, 75)),
+                         dict(elapsed=4, cpu=3, peak=250, busy={25: 1, 50: 1, 75: 0}))
+        other = self.path.with_name("reference.json")
+        other.write_text(json.dumps([[0, 0, 0, 41], [3, 9, 275, 53]]))
+        html = self.path.with_suffix(".html")
+        with redirect_stdout(io.StringIO()):
+            service.write(self.path, 4, html, compare=other)
+        page = html.read_text(encoding="utf-8")
+        raw = page.split("const comparison=", 1)[1].split(";", 1)[0]
+        first, second = json.loads(raw)
+        self.assertEqual(first["busy"]["50"], 1)
+        self.assertEqual(second, dict(elapsed=3, cpu=9, peak=53,
+                                      busy={"25": 3, "50": 3, "75": 3, "90": 0}))
+        self.assertNotIn("reference.json", page)
+
+    def test_invalid_comparison_leaves_output_untouched(self):
+        html = self.path.with_suffix(".html")
+        html.write_text("keep")
+        malformed = self.path.with_name("bad.json")
+        malformed.write_text("[]")
+        for reference in (html, malformed):
+            with self.assertRaises(ValueError):
+                service.write(self.path, 4, html, compare=reference)
+            self.assertEqual(html.read_text(), "keep")
+
     def test_shortfall_counts_time_and_deducts_busy_intervals(self):
         rows = [[0, 1, 12], [1, 4, 2], [4, 5, 5], [5, 7, 0], [7, 8, 8]]
         self.assertEqual(service.largest_shortfall(rows, 4), [1, 4, 17])

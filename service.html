@@ -17,7 +17,7 @@ section{background:#101d27;border:1px solid #314558;border-radius:12px;overflow:
 .totals div{padding:0 8px;font-size:13px;color:#a1b7c7}
 strong{display:block;color:#eff8ff;font-size:21px;letter-spacing:-.4px}
 canvas{width:100%;height:clamp(355px,54vh,660px);display:block;cursor:crosshair;touch-action:pan-y}
-main:has(#profiles:not([hidden]),#phases:not([hidden])) canvas{height:clamp(320px,38vh,410px)}
+main:has(#profiles:not([hidden]),#phases:not([hidden]),#runs:not([hidden])) canvas{height:clamp(320px,38vh,410px)}
 button,select{border:1px solid #415b71;color:#c7deec;font:inherit;border-radius:7px;padding:6px 12px;background:#101d27;cursor:pointer}
 button:hover,button:focus-visible{background:#223a4c}
 button:disabled{opacity:.55;cursor:auto}
@@ -36,6 +36,12 @@ td.hit{background:linear-gradient(to right,#204a5f var(--width),#101d27 var(--wi
 .gap span{font-size:14px;color:#b4c7d7}
 .gap select{margin-left:5px}
 .gap button{color:#96deff;border-color:#3c6278}
+#runs .bar{width:35%;min-width:165px}
+#runs .track{height:12px;display:flex;background:#1f3040;border-radius:3px;overflow:hidden}
+#runs .busy{background:#57d9b7}
+#runs .quiet{background:#ffbb78}
+#runs .key{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}
+#runs .totals-heading{text-align:left}
 #phases .table{max-height:22rem}
 #phases thead th{position:sticky;top:0;z-index:1}
 #phases thead th:first-child{z-index:2}
@@ -66,6 +72,16 @@ td.hit{background:linear-gradient(to right,#204a5f var(--width),#101d27 var(--wi
 <span id="summary" role="status"></span>
 </div>
 <p><small>Time starts at the first sample. CPU use is the change in process CPU time divided by elapsed time. Reads include cached data. The working set line connects observations. Dots mark higher samples inside grouped intervals. These counters cannot identify a particular proof, core or reason for a wait.</small></p>
+<div id="runs" hidden>
+<h2>CPU use across runs</h2>
+<p id="cutoff"></p>
+<section class="table"><table aria-label="CPU use over both recordings">
+<thead><tr><th>Run</th><th class="totals-heading">Time by CPU use</th><th>Observed</th>
+<th><i class="key busy"></i>At or above</th><th><i class="key quiet"></i>Below</th><th>CPU time</th><th>Mean CPUs</th><th>Highest sample</th></tr></thead>
+<tbody id="paired"></tbody>
+</table></section>
+<p><small>Both bars use the same time scale. Each interval counts at its average CPU use. Longer sampling intervals can hide short bursts.</small></p>
+</div>
 <div id="phases" hidden>
 <header><h2>CPU capacity by phase</h2>
 <label>Order by <select id="order">
@@ -96,6 +112,7 @@ td.hit{background:linear-gradient(to right,#204a5f var(--width),#101d27 var(--wi
 const [capacity,rows,profiles,symbols]=/*PROCESS_DATA*/;
 const phases=/*PHASE_DATA*/;
 const gaps=/*CPU_GAPS*/;
+const comparison=/*COMPARISON*/;
 const el=id=>document.getElementById(id),canvas=el("chart"),ctx=canvas.getContext("2d");
 const gib=n=>(n/2**30).toFixed(2)+" GiB",seconds=n=>n.toLocaleString("en-US",{maximumFractionDigits:2})+" s";
 const colors=["#72c2ff","#57d9b7","#dbacff"],labels=["Logical CPUs","Working set","Cumulative reads"];
@@ -210,8 +227,28 @@ for(const percent of Object.keys(gaps)){
   goal.add(new Option(percent+"%",percent));
 }
 goal.value="50";
+function compareRuns(target){
+  el("runs").hidden=false;
+  el("cutoff").textContent="Time relative to the "+target+" CPU target across both full recordings. Zoom applies to the plot above.";
+  const table=el("paired"),longest=Math.max(...comparison.map(run=>run.elapsed));
+  table.replaceChildren();
+  for(const [index,{elapsed,cpu,peak,busy}] of comparison.entries()){
+    const row=table.insertRow(),high=busy[goal.value],low=Math.max(0,elapsed-high);
+    row.insertCell().textContent=index?"Reference":"Plot";
+    const bar=row.insertCell(),track=document.createElement("div");
+    bar.className="bar";track.className="track";bar.append(track);
+    for(const [kind,time] of [["busy",high],["quiet",low]]){
+      const span=document.createElement("span");
+      span.className=kind;span.style.width=100*time/longest+"%";track.append(span);
+    }
+    for(const value of [seconds(elapsed),seconds(high),seconds(low),seconds(cpu),(cpu/elapsed).toFixed(2),gib(peak)]){
+      row.insertCell().textContent=value;
+    }
+  }
+}
 goal.onchange=()=>{
   const target=capacity*Number(goal.value)/100,span=gaps[goal.value];
+  if(comparison.length)compareRuns(target);
   el("gap").disabled=!span;
   if(!span){
     el("summary").textContent="No interval below "+target+" CPUs.";

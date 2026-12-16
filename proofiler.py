@@ -153,6 +153,7 @@ def main():
     service.add_argument("samples", type=Path, help="Windows process samples or an interval CSV")
     service.add_argument("--cpus", type=int, required=True, help="logical CPUs available to the checker")
     service.add_argument("--html", type=Path, required=True, help="write an offline process timeline")
+    service.add_argument("--compare", type=Path, help="compare full-run CPU use to another process recording")
     service.add_argument("--phases", type=Path, help="rank disjoint phases from a start_s,end_s,label CSV")
     service.add_argument("--capture", nargs=2, metavar=("START", "TIMELINE"), action="append",
                          default=[], help="add a live ETW capture at START seconds on the plot")
@@ -164,7 +165,7 @@ def main():
             from service import write
             captures = [(float(t), Path(path)) for t, path in args.capture]
             write(args.samples, args.cpus, args.html, captures=captures,
-                  symbols=args.symbol, load=read_timeline, phases=args.phases)
+                  symbols=args.symbol, load=read_timeline, phases=args.phases, compare=args.compare)
             print("Open", args.html.resolve().as_uri())
         elif args.action == "coverage":
             coverage(args.timeline, args.symbols, sys.stdout)

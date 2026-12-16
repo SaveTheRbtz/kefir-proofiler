@@ -123,6 +123,21 @@ def profile_rows(captures, symbols, load, rows, cpus, output):
     return result
 
 
+def usage(rows, cpus, targets):
+    """Keep totals only. Treat a grouped interval as one observation at its mean rate."""
+    elapsed = cpu = peak = 0
+    busy = dict.fromkeys(targets, 0)
+    for a, b, used, *_, high in rows:
+        duration = b - a
+        elapsed += duration
+        cpu += used
+        peak = max(peak, high)
+        for percent in busy:
+            if used >= duration * cpus * percent / 100:
+                busy[percent] += duration
+    return dict(elapsed=elapsed, cpu=cpu, peak=peak, busy=busy)
+
+
 def phase_rows(path, rows, cpus):
     """Charge complete observations once. Never divide CPU time across a boundary."""
     result = []
@@ -157,7 +172,7 @@ def phase_rows(path, rows, cpus):
     return result
 
 
-def write(path, cpus, output, *, captures=(), symbols=(), load=None, phases=None):
+def write(path, cpus, output, *, captures=(), symbols=(), load=None, phases=None, compare=None):
     if cpus < 1:
         raise ValueError("provide a positive logical CPU count")
     if output.suffix.lower() != ".html" or output.resolve() == path.resolve():
@@ -178,6 +193,12 @@ def write(path, cpus, output, *, captures=(), symbols=(), load=None, phases=None
         return json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
 
     gaps = {n: largest_shortfall(rows, cpus * n / 100) for n in (25, 50, 75, 90)}
+    comparison = []
+    if compare is not None:
+        if compare.resolve() == output.resolve():
+            raise ValueError("choose an output separate from the comparison file")
+        comparison = [usage(rows, cpus, gaps), usage(intervals(compare), cpus, gaps)]
+    page = page.replace("/*COMPARISON*/", encode(comparison))
     page = page.replace("/*CPU_GAPS*/", encode(gaps))
     # Insert user strings last. Labels and symbols can contain template markers.
     before, after = page.split("/*PROCESS_DATA*/")
