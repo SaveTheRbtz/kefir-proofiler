@@ -93,6 +93,20 @@ class BoundExits(unittest.TestCase):
         self.assertEqual(bounds["capacity_gap_ns"], [839_999_504, 1_040_000_002])
         self.assertEqual(bounds["shortfall_ns"], [799_999_502, 10**9])
 
+    def test_changed_cpu_names_the_run_and_both_raw_endpoints(self):
+        raw = self.raw.replace("77/78 [001]", "77/78 [002]").replace(
+            "8/9 [001] 900.300", "8/9 [000] 900.300")
+        for record, label in (("EXIT(8:9):(7:7)", "EXIT"), ("SWITCH OUT preempt", "SWITCH OUT")):
+            for enabled in (False, True):
+                with self.subTest(record=record, enabled=enabled), self.assertRaisesRegex(
+                        ValueError, "CPU changed without a switch") as problem:
+                    self.decode(raw.replace("EXIT(8:9):(7:7)", record), enabled=enabled).data()
+                message = str(problem.exception)
+                self.assertIn("'proof' Checker TID 9", message)
+                self.assertIn("logical CPU 1 at 100000001 ns", message)
+                self.assertIn(f"{label} was on CPU 0 at 300000499 ns", message)
+                self.assertIn("200000498 ns later", message)
+
     def test_no_other_uncertainty_is_accepted(self):
         for old, new in (
             ("77/78 [001]", "77/78 [000]"),  # exec through EXIT

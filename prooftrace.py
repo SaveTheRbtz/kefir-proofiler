@@ -329,10 +329,17 @@ def linux(trace, start, lines, *, inlines=None, bound_exits=False):
             on, previous, dispatched = active.pop(i)
             if owners.get(previous) == i:
                 del owners[previous]
-            if previous != cpu:
-                trace.errors["CPU changed without a switch"] += 1
             if stamp < on:
                 raise ValueError("out-of-order scheduler timestamps")
+            if previous != cpu:
+                case, _, role = trace.threads[i]
+                name = trace.cases[case]["name"]
+                end = "EXIT" if event.startswith("PERF_RECORD_EXIT") else "SWITCH OUT"
+                raise ValueError(
+                    f"CPU changed without a switch for {name!r} {role} TID {tid}. "
+                    f"Run started on logical CPU {previous} at {on - origin} ns. "
+                    f"{end} was on CPU {cpu} at {stamp - origin} ns "
+                    f"({stamp - on} ns later). Re-record the trace.")
             if conflict := interrupted.pop(i, None):
                 at, other_pid, other_tid, other_dispatched = conflict
                 if bound_exits and at > stamp:
