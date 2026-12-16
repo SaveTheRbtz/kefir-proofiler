@@ -32,6 +32,10 @@ th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:
 thead th,thead th:first-child{background:#192c3b}
 td button{color:#ffd69c;border-color:#825f3d;font-size:14px}
 td.hit{background:linear-gradient(to right,#204a5f var(--width),#101d27 var(--width))}
+.gap{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
+.gap span{font-size:14px;color:#b4c7d7}
+.gap select{margin-left:5px}
+.gap button{color:#96deff;border-color:#3c6278}
 #phases .table{max-height:22rem}
 #phases thead th{position:sticky;top:0;z-index:1}
 #phases thead th:first-child{z-index:2}
@@ -56,6 +60,11 @@ td.hit{background:linear-gradient(to right,#204a5f var(--width),#101d27 var(--wi
 <canvas id="chart" tabindex="0" aria-label="CPU use, working set and cumulative reads against elapsed time"></canvas>
 <output id="info"></output>
 </section>
+<div class="gap">
+<label>CPU target <select id="target" aria-label="Share of logical CPUs"></select></label>
+<button id="gap">Show largest shortfall</button>
+<span id="summary" role="status"></span>
+</div>
 <p><small>Time starts at the first sample. CPU use is the change in process CPU time divided by elapsed time. Reads include cached data. The working set line connects observations. Dots mark higher samples inside grouped intervals. These counters cannot identify a particular proof, core or reason for a wait.</small></p>
 <div id="phases" hidden>
 <header><h2>CPU capacity by phase</h2>
@@ -86,6 +95,7 @@ td.hit{background:linear-gradient(to right,#204a5f var(--width),#101d27 var(--wi
 "use strict";
 const [capacity,rows,profiles,symbols]=/*PROCESS_DATA*/;
 const phases=/*PHASE_DATA*/;
+const gaps=/*CPU_GAPS*/;
 const el=id=>document.getElementById(id),canvas=el("chart"),ctx=canvas.getContext("2d");
 const gib=n=>(n/2**30).toFixed(2)+" GiB",seconds=n=>n.toLocaleString("en-US",{maximumFractionDigits:2})+" s";
 const colors=["#72c2ff","#57d9b7","#dbacff"],labels=["Logical CPUs","Working set","Cumulative reads"];
@@ -193,6 +203,28 @@ el("drop").disabled=!steepest;
 el("drop").onclick=()=>{
   const [a,b]=steepest;
   show(Math.max(0,a-2),Math.min(rows.length,b+3));focus=b;draw();
+};
+// Search the whole run even after zooming into a phase or a capture.
+const goal=el("target");
+for(const percent of Object.keys(gaps)){
+  goal.add(new Option(percent+"%",percent));
+}
+goal.value="50";
+goal.onchange=()=>{
+  const target=capacity*Number(goal.value)/100,span=gaps[goal.value];
+  el("gap").disabled=!span;
+  if(!span){
+    el("summary").textContent="No interval below "+target+" CPUs.";
+    return;
+  }
+  const [a,b,missing]=span;
+  const amount=missing<.01?"<0.01":missing.toLocaleString("en-US",{maximumFractionDigits:2});
+  el("summary").textContent=seconds(rows[a][0])+" – "+seconds(rows[b-1][1])+" · "+amount+" CPU s below the "+target+" CPU target";
+};
+goal.onchange();
+el("gap").onclick=()=>{
+  const [a,b]=gaps[goal.value];
+  show(a,b);canvas.focus();canvas.scrollIntoView({block:"nearest"});
 };
 if(phases.length){
   el("phases").hidden=false;

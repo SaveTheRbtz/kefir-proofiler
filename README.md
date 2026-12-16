@@ -115,6 +115,21 @@ shows the cumulative total and rescales when you zoom in. A flat line
 can include CPU-intensive work.
 Use a short ETW recording to identify the thread or function.
 
+### Find a stretch of low CPU use
+
+Choose a **CPU target** under the plot, then **Show largest shortfall**.
+Proofiler searches the whole recording and zooms in on the interval with
+the most CPU time missing relative to that target. Start at 50% to find
+long stalls. Try 90% to look for workers finishing at different times.
+
+For example, 50% on a 24-thread machine gives a target of 12 logical CPUs.
+Using two for five seconds leaves a shortfall of 50 CPU seconds. Using
+14 for the next second would pay back two of those seconds. A brief burst
+can therefore stay inside a longer quiet stretch. Check the working set,
+reads and thread activity there before attributing the gap to a cause.
+The shortfall measures unused capacity relative to your target. It cannot
+predict how much sooner the check could finish.
+
 ### Find phases that leave CPUs unused
 
 If you know when stages of a check started and ended, save their markers

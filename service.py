@@ -61,6 +61,21 @@ def intervals(path):
     return result
 
 
+def largest_shortfall(rows, target):
+    """Find a contiguous window with the largest net deficit in CPU seconds."""
+    # Discard a prefix as soon as it would cancel a later shortfall.
+    # A brief busy interval inside a quiet stretch can still be worth crossing.
+    start, total, best, window = 0, 0, 0, None
+    for end, row in enumerate(rows, 1):
+        total += target * (row[1] - row[0]) - row[2]
+        if total > best:
+            best = total
+            window = [start, end, best]
+        elif total <= 0:
+            start, total = end, 0
+    return window
+
+
 def profile_rows(captures, symbols, load, rows, cpus, output):
     """Keep only per-window totals. Start times use the process plot's clock."""
     if symbols and not captures:
@@ -162,7 +177,9 @@ def write(path, cpus, output, *, captures=(), symbols=(), load=None, phases=None
     def encode(data):
         return json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
 
-    # Substitute both blocks in one pass. A label or symbol can contain a template marker.
+    gaps = {n: largest_shortfall(rows, cpus * n / 100) for n in (25, 50, 75, 90)}
+    page = page.replace("/*CPU_GAPS*/", encode(gaps))
+    # Insert user strings last. Labels and symbols can contain template markers.
     before, after = page.split("/*PROCESS_DATA*/")
     middle, after = after.split("/*PHASE_DATA*/")
     output.write_text(before + encode([cpus, rows, profiles, symbols]) + middle + encode(ranked) + after,

@@ -27,6 +27,28 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn("/*PROCESS_DATA*/", html.read_text(encoding="utf-8"))
         self.assertIn("[4,[[0,1,2.0,70,70,120,250,250]", html.read_text(encoding="utf-8"))
 
+    def test_shortfall_counts_time_and_deducts_busy_intervals(self):
+        rows = [[0, 1, 12], [1, 4, 2], [4, 5, 5], [5, 7, 0], [7, 8, 8]]
+        self.assertEqual(service.largest_shortfall(rows, 4), [1, 4, 17])
+        self.assertEqual(service.largest_shortfall(rows, 1), [3, 4, 2])
+        self.assertIsNone(service.largest_shortfall(rows[:3], 0.5))
+        self.assertIsNone(service.largest_shortfall([[0, 2, 4]], 2))
+
+    def test_shortfall_matches_every_window_on_short_traces(self):
+        from itertools import product
+        for usage in product((0, 1, 3), repeat=5):
+            rows = [[i, i + 1, used] for i, used in enumerate(usage)]
+            windows = [(j - i - sum(usage[i:j]), i, j)
+                       for i in range(5) for j in range(i + 1, 6)]
+            best = max(w[0] for w in windows)
+            got = service.largest_shortfall(rows, 1)
+            if best <= 0:
+                self.assertIsNone(got)
+            else:
+                a, b, gap = got
+                self.assertEqual(gap, best)
+                self.assertIn((gap, a, b), windows)
+
     def test_no_partial_plot_on_reset_or_bad_data(self):
         for bad in ([39, 99, 80, 4], [40, 99, 80, 4], [41, 88, 80, 4], [41, 99, 66, 4],
                     [42, 99, 80, 0], [42, float("inf"), 80, 1], [1], "</script>"):
