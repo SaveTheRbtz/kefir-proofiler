@@ -108,21 +108,65 @@ def profile_rows(captures, symbols, load, rows, cpus, output):
     return result
 
 
-def write(path, cpus, output, *, captures=(), symbols=(), load=None):
+def phase_rows(path, rows, cpus):
+    """Charge complete observations once. Never divide CPU time across a boundary."""
+    result = []
+    cursor = 0
+    with path.open(encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f, strict=True)
+        if reader.fieldnames != ["start_s", "end_s", "label"]:
+            raise ValueError("expected phase columns start_s,end_s,label")
+        for phase in reader:
+            try:
+                start, end = float(phase["start_s"]), float(phase["end_s"])
+                label = (phase["label"] or "").strip()
+                if (None in phase or not label or not rows[0][0] <= start < end <= rows[-1][1]
+                        or (result and start < result[-1][1])):
+                    raise ValueError
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"invalid, overlapping or out-of-order phase on line {reader.line_num}") from error
+            while cursor < len(rows) and rows[cursor][0] < start:
+                cursor += 1
+            first = cursor
+            elapsed = active = peak = 0
+            while cursor < len(rows) and rows[cursor][1] <= end:
+                a, b, cpu, *_, high = rows[cursor]
+                elapsed += b - a
+                active += cpu
+                peak = max(peak, high)
+                cursor += 1
+            gap = max(0, elapsed * cpus - active) if elapsed else None
+            result.append([start, end, label, first, cursor, elapsed, active, peak, gap])
+    if not result:
+        raise ValueError("no phases to rank")
+    return result
+
+
+def write(path, cpus, output, *, captures=(), symbols=(), load=None, phases=None):
     if cpus < 1:
         raise ValueError("provide a positive logical CPU count")
     if output.suffix.lower() != ".html" or output.resolve() == path.resolve():
         raise ValueError("choose a separate .html output")
     rows = intervals(path)
+    if phases is not None and output.resolve() == phases.resolve():
+        raise ValueError("choose an output separate from the phase file")
+    try:
+        ranked = phase_rows(phases, rows, cpus) if phases is not None else []
+    except csv.Error as error:
+        raise ValueError("invalid phase CSV") from error
     page = Path(__file__).with_name("service.html").read_text(encoding="utf-8")
     try:
         profiles = profile_rows(captures, symbols, load, rows, cpus, output)
     except (KeyError, IndexError, TypeError, AttributeError) as error:
         raise ValueError("invalid live ETW timeline") from error
-    payload = json.dumps([cpus, rows, profiles, symbols], separators=(",", ":"), allow_nan=False)
-    # Keep command-line fragments inside the JSON string, even in a script element.
-    payload = payload.replace("<", "\\u003c")
-    output.write_text(page.replace("/*PROCESS_DATA*/", payload), encoding="utf-8")
+    def encode(data):
+        return json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
+
+    # Substitute both blocks in one pass. A label or symbol can contain a template marker.
+    before, after = page.split("/*PROCESS_DATA*/")
+    middle, after = after.split("/*PHASE_DATA*/")
+    output.write_text(before + encode([cpus, rows, profiles, symbols]) + middle + encode(ranked) + after,
+                      encoding="utf-8")
     total = sum(row[1] - row[0] for row in rows)
     active = sum(row[2] for row in rows) / total
     print(f"{len(rows):,} intervals, {total:,.2f} seconds, {active:.3f} of {cpus} logical CPUs")

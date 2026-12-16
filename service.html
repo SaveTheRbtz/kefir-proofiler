@@ -17,8 +17,8 @@ section{background:#101d27;border:1px solid #314558;border-radius:12px;overflow:
 .totals div{padding:0 8px;font-size:13px;color:#a1b7c7}
 strong{display:block;color:#eff8ff;font-size:21px;letter-spacing:-.4px}
 canvas{width:100%;height:clamp(355px,54vh,660px);display:block;cursor:crosshair;touch-action:pan-y}
-main:has(#profiles:not([hidden])) canvas{height:clamp(320px,38vh,410px)}
-button{border:1px solid #415b71;color:#c7deec;font:inherit;border-radius:7px;padding:6px 12px;background:#101d27;cursor:pointer}
+main:has(#profiles:not([hidden]),#phases:not([hidden])) canvas{height:clamp(320px,38vh,410px)}
+button,select{border:1px solid #415b71;color:#c7deec;font:inherit;border-radius:7px;padding:6px 12px;background:#101d27;cursor:pointer}
 button:hover,button:focus-visible{background:#223a4c}
 button:disabled{opacity:.55;cursor:auto}
 output{display:block;background:#142535;padding:10px 20px;font-size:14px;border-top:1px solid #294054;min-height:44px}
@@ -32,6 +32,11 @@ th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:
 thead th,thead th:first-child{background:#192c3b}
 td button{color:#ffd69c;border-color:#825f3d;font-size:14px}
 td.hit{background:linear-gradient(to right,#204a5f var(--width),#101d27 var(--width))}
+#phases .table{max-height:22rem}
+#phases thead th{position:sticky;top:0;z-index:1}
+#phases thead th:first-child{z-index:2}
+#phases td button{color:#96deff;border-color:#3c6278;white-space:normal;overflow-wrap:anywhere;max-width:min(38vw,26em);text-align:left}
+#phases td button[aria-pressed=true]{background:#204a5f;border-color:#96deff}
 @media(max-width:660px){th,td{padding:6px 8px}td button{padding:5px;font-size:13px}}
 </style>
 <main>
@@ -52,6 +57,20 @@ td.hit{background:linear-gradient(to right,#204a5f var(--width),#101d27 var(--wi
 <output id="info"></output>
 </section>
 <p><small>Time starts at the first sample. CPU use is the change in process CPU time divided by elapsed time. Reads include cached data. The working set line connects observations. Dots mark higher samples inside grouped intervals. These counters cannot identify a particular proof, core or reason for a wait.</small></p>
+<div id="phases" hidden>
+<header><h2>CPU capacity by phase</h2>
+<label>Order by <select id="order">
+<option value="8">Most unused CPU time</option>
+<option value="0">Earliest start</option>
+<option value="7">Highest working set</option>
+</select></label></header>
+<p>Select a phase to see its complete intervals. Unused CPU time measures available capacity minus checker CPU time. Other programs, dependencies and waits can all account for it.</p>
+<section class="table"><table aria-label="Checker phases">
+<thead><tr><th>Phase</th><th>Unused CPU s</th><th>Mean CPUs</th><th>Start</th><th>Duration</th><th>Covered</th><th>Highest sample</th></tr></thead>
+<tbody id="ranked"></tbody>
+</table></section>
+<p><small>Covered time excludes intervals crossing a boundary. A dash means no complete observation. Unused capacity cannot predict a speedup.</small></p>
+</div>
 <div id="profiles" hidden>
 <h2>CPU samples by capture</h2>
 <p>Amber bands mark recorded windows. Select a time to zoom. Running and ready show average thread counts in each window.</p>
@@ -66,6 +85,7 @@ td.hit{background:linear-gradient(to right,#204a5f var(--width),#101d27 var(--wi
 <script>
 "use strict";
 const [capacity,rows,profiles,symbols]=/*PROCESS_DATA*/;
+const phases=/*PHASE_DATA*/;
 const el=id=>document.getElementById(id),canvas=el("chart"),ctx=canvas.getContext("2d");
 const gib=n=>(n/2**30).toFixed(2)+" GiB",seconds=n=>n.toLocaleString("en-US",{maximumFractionDigits:2})+" s";
 const colors=["#72c2ff","#57d9b7","#dbacff"],labels=["Logical CPUs","Working set","Cumulative reads"];
@@ -73,6 +93,8 @@ const message="Point at the plot or use ← and → to inspect a sample.";
 let lo=0,hi=rows.length,focus=-1,anchor=null,left,right,x,scales;
 function show(a,b){
   lo=a;hi=b;focus=-1;anchor=null;
+  const old=el("ranked").querySelector('[aria-pressed="true"]');
+  if(old)old.setAttribute("aria-pressed","false");
   let dt=0,cpu=0,peak=0,maxCPU=capacity;
   for(const [a,b,c,r,s,m,n,h] of rows.slice(lo,hi)){
     dt+=b-a;cpu+=c;peak=Math.max(peak,h);maxCPU=Math.max(maxCPU,c/(b-a));
@@ -172,6 +194,39 @@ el("drop").onclick=()=>{
   const [a,b]=steepest;
   show(Math.max(0,a-2),Math.min(rows.length,b+3));focus=b;draw();
 };
+if(phases.length){
+  el("phases").hidden=false;
+  let maxGap=0;
+  for(const [a,b,label,first,last,dt,cpu,peak,gap] of phases){
+    maxGap=Math.max(maxGap,gap);
+    const row=el("ranked").insertRow(),button=document.createElement("button");
+    button.textContent=label;button.disabled=!dt;
+    button.setAttribute("aria-pressed","false");
+    button.onclick=()=>{
+      show(first,last);button.setAttribute("aria-pressed","true");
+      canvas.focus();canvas.scrollIntoView({block:"nearest"});
+    };
+    row.insertCell().append(button);
+    const used=row.insertCell();
+    used.textContent=dt?gap.toLocaleString("en-US",{maximumFractionDigits:1}):"–";
+    if(dt)used.className="hit";
+    for(const v of [dt?(cpu/dt).toFixed(2):"–",seconds(a),seconds(b-a),seconds(dt),dt?gib(peak):"–"]){
+      row.insertCell().textContent=v;
+    }
+  }
+  const nodes=Array.from(el("ranked").rows);
+  for(const [i,row] of nodes.entries()){
+    row.cells[1].style.setProperty("--width",maxGap?100*phases[i][8]/maxGap+"%":"0%");
+  }
+  el("order").onchange=()=>{
+    const key=Number(el("order").value);
+    const value=i=>phases[i][key]??-1;
+    const order=nodes.map((_,i)=>i).sort((a,b)=>key?value(b)-value(a):value(a)-value(b));
+    for(const i of order)el("ranked").append(nodes[i]);
+    el("ranked").closest("section").scrollTop=0;
+  };
+  el("order").onchange();
+}
 if(profiles.length){
   el("profiles").hidden=false;
   el("explain").hidden=!symbols.length;

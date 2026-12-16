@@ -53,6 +53,47 @@ class ServiceTests(unittest.TestCase):
             service.write(self.path, 4, self.path)
         self.assertEqual(original, self.path.read_bytes())
 
+    def test_phase_rows_count_only_complete_intervals(self):
+        phases = self.path.with_suffix(".csv")
+        phases.write_text('start_s,end_s,label\n0,1,"a,b"\n1,2,short\n2,4,tail\n')
+        rows = service.intervals(self.path)
+        self.assertEqual(service.phase_rows(phases, rows, 4), [
+            [0, 1, "a,b", 0, 1, 1, 2, 250, 2],
+            [1, 2, "short", 1, 1, 0, 0, 0, None],
+            [2, 4, "tail", 2, 2, 0, 0, 0, None]])
+        phases.write_text("start_s,end_s,label\n0,4,all\n")
+        self.assertEqual(service.phase_rows(phases, rows, 4),
+                         [[0, 4, "all", 0, 2, 4, 3, 250, 13]])
+        phases.write_text("start_s,end_s,label\n0,1,first\n1,4,last\n")
+        self.assertEqual(service.phase_rows(phases, rows, 1)[0][-1], 0)
+        self.assertEqual(service.phase_rows(phases, rows, 1)[1][-1], 2)
+
+    def test_phase_errors_preserve_output(self):
+        path, html = self.path.with_suffix(".csv"), self.path.with_suffix(".html")
+        html.write_text("keep")
+        for value in ("", "0,0,label", "0,1", "1,nan,b", "-1,0,a", "0,2,a,b",
+                      "0,2, ", "1,2,a\n0,1,b", "0,2,a\n1,3,b", "0,5,a", '0,2,"'):
+            with self.subTest(value=value):
+                path.write_text(f"start_s,end_s,label\n{value}\n")
+                with self.assertRaises(ValueError):
+                    service.write(self.path, 4, html, phases=path)
+        path.write_text("start_s,elapsed_s,label\n0,2,a\n")
+        for bad in [path, html]:
+            with self.assertRaises(ValueError):
+                service.write(self.path, 4, html, phases=bad)
+        self.assertEqual(html.read_text(), "keep")
+
+    def test_combined_capture_and_phase_strings_stay_data(self):
+        path, html = self.path.with_suffix(".csv"), self.path.with_suffix(".html")
+        path.write_text("start_s,end_s,label\n0,4,</script>/*PROCESS_DATA*/\n")
+        with redirect_stdout(io.StringIO()):
+            service.write(self.path, 4, html, phases=path, symbols=["/*PHASE_DATA*/"],
+                          captures=[(1, Path("first"))], load=lambda _: self.profile())
+        page = html.read_text()
+        self.assertIn(r'"\u003c/script>/*PROCESS_DATA*/"', page)
+        self.assertIn('"/*PHASE_DATA*/"', page)
+        self.assertEqual(page.count("</script>"), 1)
+
     def profile(self, **replacement):
         return dict({"source": "Windows ETW (live)", "cases": [["Live", 51]],
                      "binary": "a" * 64, "cores": [["c", [0, 1, 2, 3]]],

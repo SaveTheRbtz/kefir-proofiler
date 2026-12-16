@@ -115,6 +115,34 @@ shows the cumulative total and rescales when you zoom in. A flat line
 can include CPU-intensive work.
 Use a short ETW recording to identify the thread or function.
 
+### Find phases that leave CPUs unused
+
+If you know when stages of a check started and ended, save their markers
+as `phases.csv`. Use seconds on the process plot, measured from the first
+sample. For example, these illustrative intervals fit the GRH plot above.
+
+~~~csv
+start_s,end_s,label
+0,300,First five minutes
+300,4500,Middle of the check
+4500,5100,Memory drop and resumed reads
+~~~
+
+~~~sh
+python3 proofiler.py service grh-service.csv --cpus 24 --phases phases.csv --html phases.html
+~~~
+
+Under **CPU capacity by phase**, select the first row to inspect the
+largest gap. The table subtracts process CPU seconds from the number of
+logical CPUs times the covered duration. Use **Order by** to compare
+memory peaks or step through the stages in time order.
+
+Keep phases in order, within the plot and disjoint. Only complete sample
+intervals count toward a row. Compare **Covered** with **Duration** before
+interpreting a short phase. A large gap can reflect a dependency, a wait
+or another program using the CPU. Check the stacks before deciding what
+to change.
+
 ### Compare short profiles during a long check
 
 Give the start of each live ETW capture **in seconds on the process plot**.
