@@ -162,7 +162,10 @@ def main():
     service.add_argument("--cpus", type=int, required=True, help="logical CPUs available to the checker")
     service.add_argument("--html", type=Path, required=True, help="write an offline process timeline")
     service.add_argument("--compare", type=Path, help="compare full-run CPU use to another process recording")
-    service.add_argument("--phases", type=Path, help="rank disjoint phases from a start_s,end_s,label CSV")
+    ranking = service.add_mutually_exclusive_group()
+    ranking.add_argument("--phases", type=Path, help="rank disjoint phases from a start_s,end_s,label CSV")
+    ranking.add_argument("--read-pauses", choices=("total", "from-end"),
+                         help="rank pauses by unused CPU time and label by bytes read or bytes to the last sample")
     service.add_argument("--capture", nargs=2, metavar=("START", "TIMELINE"), action="append",
                          default=[], help="add a live ETW capture at START seconds on the plot")
     service.add_argument("--symbol", action="append", default=[],
@@ -173,7 +176,8 @@ def main():
             from service import write
             captures = [(float(t), Path(path)) for t, path in args.capture]
             write(args.samples, args.cpus, args.html, captures=captures,
-                  symbols=args.symbol, load=read_timeline, phases=args.phases, compare=args.compare)
+                  symbols=args.symbol, load=read_timeline, phases=args.phases, compare=args.compare,
+                  read_pauses=args.read_pauses)
             print("Open", args.html.resolve().as_uri())
         elif args.action == "waves":
             waves(read_timeline(args.timeline), args.export, sys.stdout)

@@ -82,6 +82,7 @@ td.hit{background:linear-gradient(to right,#204a5f var(--width),#101d27 var(--wi
 </table></section>
 <p><small>Both bars use the same time scale. Each interval counts at its average CPU use. Longer sampling intervals can hide short bursts.</small></p>
 </div>
+<p id="pauseNote" hidden></p>
 <div id="phases" hidden>
 <header><h2>CPU capacity by phase</h2>
 <label>Order by <select id="order">
@@ -263,6 +264,13 @@ el("gap").onclick=()=>{
   const [a,b]=gaps[goal.value];
   show(a,b);canvas.focus();canvas.scrollIntoView({block:"nearest"});
 };
+if(/*READ_PAUSES*/){
+  el("pauseNote").hidden=false;
+  el("pauseNote").textContent=phases.length
+    ?"Read pauses group consecutive samples with no increase in bytes read. A checker can be computing, waiting or using buffered input."
+    :"The read counter increased in every recorded interval.";
+  document.querySelector("#phases h2").textContent="CPU capacity during read pauses";
+}
 if(phases.length){
   el("phases").hidden=false;
   let maxGap=0;

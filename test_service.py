@@ -102,6 +102,31 @@ class ServiceTests(unittest.TestCase):
             service.write(self.path, 4, self.path)
         self.assertEqual(original, self.path.read_bytes())
 
+    def test_pauses_do_not_bridge_even_a_one_byte_read(self):
+        self.data += [[45, 94, 120, 90], [49, 96, 120, 60],
+                      [50, 96, 121, 60], [52, 97, 121, 22]]
+        self.path.write_text(json.dumps(self.data))
+        rows = service.intervals(self.path)
+        self.assertEqual(service.pause_rows(rows, 4, "total"), [
+            [0, 1, "70 B read", 0, 1, 1, 2, 250, 2],
+            [4, 9, "120 B read", 2, 4, 5, 3, 90, 17],
+            [10, 12, "121 B read", 5, 6, 2, 1, 60, 7],
+        ])
+        ranked = service.pause_rows(rows, 4, "from-end")
+        self.assertEqual([r[2] for r in ranked], ["51 B to last sample", "1 B to last sample",
+                                                  "0 B to last sample"])
+        self.assertEqual(service.pause_rows(rows[1:2], 4, "total"), [])
+
+    def test_read_pause_report_keeps_the_grouped_peak(self):
+        rows = [[1, 3, 1, 17, 17, 100, 150, 300]]
+        self.assertEqual(service.pause_rows(rows, 4, "total")[0][7], 300)
+        html = self.path.with_suffix(".html")
+        with redirect_stdout(io.StringIO()):
+            service.write(self.path, 4, html, read_pauses="from-end")
+        page = html.read_text()
+        self.assertIn("50 B to last sample", page)
+        self.assertNotIn("/*READ_PAUSES*/", page)
+
     def test_phase_rows_count_only_complete_intervals(self):
         phases = self.path.with_suffix(".csv")
         phases.write_text('start_s,end_s,label\n0,1,"a,b"\n1,2,short\n2,4,tail\n')

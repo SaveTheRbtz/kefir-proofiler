@@ -172,7 +172,34 @@ def phase_rows(path, rows, cpus):
     return result
 
 
-def write(path, cpus, output, *, captures=(), symbols=(), load=None, phases=None, compare=None):
+def pause_rows(rows, cpus, mode):
+    """Rank contiguous intervals with no change in the cumulative read counter."""
+    if mode not in ("total", "from-end"):
+        raise ValueError("expected total or from-end")
+    result = []
+    i = 0
+    while i < len(rows):
+        start, _, _, counter, end, *_ = rows[i]
+        if counter != end:
+            i += 1
+            continue
+        first = i
+        elapsed = active = peak = 0
+        while i < len(rows) and rows[i][4] == counter:
+            a, b, cpu, _, _, _, _, high = rows[i]
+            elapsed += b - a
+            active += cpu
+            peak = max(peak, high)
+            i += 1
+        label = (f"{counter:,} B read" if mode == "total"
+                 else f"{rows[-1][4] - counter:,} B to last sample")
+        gap = max(0, elapsed * cpus - active)
+        result.append([start, rows[i-1][1], label, first, i, elapsed, active, peak, gap])
+    return result
+
+
+def write(path, cpus, output, *, captures=(), symbols=(), load=None, phases=None, compare=None,
+          read_pauses=None):
     if cpus < 1:
         raise ValueError("provide a positive logical CPU count")
     if output.suffix.lower() != ".html" or output.resolve() == path.resolve():
@@ -184,7 +211,12 @@ def write(path, cpus, output, *, captures=(), symbols=(), load=None, phases=None
         ranked = phase_rows(phases, rows, cpus) if phases is not None else []
     except csv.Error as error:
         raise ValueError("invalid phase CSV") from error
+    if read_pauses is not None:
+        if phases is not None:
+            raise ValueError("choose phases or read pauses")
+        ranked = pause_rows(rows, cpus, read_pauses)
     page = Path(__file__).with_name("service.html").read_text(encoding="utf-8")
+    page = page.replace("/*READ_PAUSES*/", json.dumps(read_pauses is not None))
     try:
         profiles = profile_rows(captures, symbols, load, rows, cpus, output)
     except (KeyError, IndexError, TypeError, AttributeError) as error:

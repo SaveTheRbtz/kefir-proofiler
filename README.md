@@ -130,6 +130,28 @@ reads and thread activity there before attributing the gap to a cause.
 The shortfall measures unused capacity relative to your target. It cannot
 predict how much sooner the check could finish.
 
+### Where did reads stop advancing?
+
+Use the read counter to find stretches worth inspecting, even without
+phase labels.
+
+```sh
+python3 proofiler.py service samples.json --cpus 24 --read-pauses total --html pauses.html
+```
+
+Choose a row under **CPU capacity during read pauses** to zoom to it.
+The first row shows the most unused CPU time. Check **Mean CPUs** to
+distinguish a busy team from a single busy worker. A flat read counter
+can also mean the checker is parsing buffered input or waiting. Use a
+thread trace to identify the cause.
+
+Use `--read-pauses from-end` for recordings that started at different
+times and reached the same final read. Each row shows the byte difference
+from the last sample. Matching offsets can help locate the same stretch
+in both recordings. They include all process reads, so confirm the input
+and the last read before comparing. A pause shorter than a sample interval
+can go undetected.
+
 ### Compare CPU use across two runs
 
 Use the same proof, CPU count and sampling interval for both checks.
