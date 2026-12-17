@@ -201,6 +201,71 @@ class BoundExits(unittest.TestCase):
             self.assertEqual(out.getvalue(), "")
             intervals.pop()
 
+    def test_account_can_bound_a_missing_worker_exit(self):
+        data = self.decode(self.raw).data()
+        tail = data["exit_bounds"]["intervals"][0]
+        worker = tail["thread"]
+        data["threads"][worker][2] = "Worker"
+        with self.assertRaisesRegex(ValueError, "censored Worker"):
+            account(data, ["kefir"], StringIO(), bound_exits=True)
+
+        def rows():
+            out = StringIO()
+            account(data, ["kefir"], out, bound_workers=True)
+            return list(csv.DictReader(StringIO(out.getvalue())))
+
+        # Initially the only worker sample belongs to the unknown tail.
+        a = rows()
+        self.assertEqual(len(a), 6)
+        for r in a:
+            self.assertEqual(r["samples"], "0")
+            self.assertEqual(r["fraction"], "")
+            self.assertEqual((float(r["fraction_min"]), float(r["fraction_max"])), (0, 1))
+            self.assertEqual(int(r["unknown_worker_ns"]), 200_000_498)
+
+        data["spans"].append([50000, 100000, worker, 1, "run", 0])
+        data["samples"].append([99999, worker, 1, 0, 0, 0])
+        data["samples"].append([100000, worker, 1, 0, 0, 0])
+        r = rows()
+        for match, miss in [(r[0], r[1]), (r[3], r[4])]:
+            self.assertEqual(match["samples"], "0")
+            self.assertEqual(miss["samples"], "1")
+            self.assertAlmostEqual(float(match["fraction_max"]), 200000498 / 250000498)
+            self.assertAlmostEqual(float(miss["fraction_min"]), 50000000 / 250000498)
+            self.assertEqual(float(miss["fraction_max"]), 1)
+        data["spans"][-1][1] += 1
+        with self.assertRaisesRegex(ValueError, "overlaps"):
+            rows()
+        data["spans"].pop()
+        data["exit_bounds"]["intervals"].append(tail)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            rows()
+        data["exit_bounds"]["intervals"].pop()
+        tail["end_ns"] += 1
+        with self.assertRaisesRegex(ValueError, "inconsistent"):
+            rows()
+
+    def test_account_groups_missing_worker_time_by_export(self):
+        data = self.decode(self.raw).data()
+        bounds = data["exit_bounds"]
+        tail = bounds["intervals"][0]
+        data["threads"][tail["thread"]][2] = "Worker"
+        data["cases"].append(["other", 88, 0, 1000000, False])
+        worker = len(data["threads"])
+        data["threads"].append([1, tail["tid"], "Worker"])
+        data["spans"].append([0, 500000, worker, 1, "run", 0])
+        bounds["intervals"].append(dict(tail, thread=worker, name="other", pid=88,
+                                         start_ns=500000000, end_ns=500000300))
+        bounds["censored_cpu_upper_ns"] += 300
+        out = StringIO()
+        account(data, ["kefir"], out, bound_workers=True)
+        rows = {r["export"]: r for r in csv.DictReader(StringIO(out.getvalue()))
+                if r["region"] == "[unsampled]"}
+        self.assertEqual({k: int(v["unknown_worker_ns"]) for k, v in rows.items()},
+                         {"": 200000798, "proof": 200000498, "other": 300})
+        self.assertEqual(float(rows["other"]["worker_cpu_s"]), 0.5)
+        self.assertAlmostEqual(float(rows[""]["fraction_min"]), 500000000 / 700000798)
+
     def test_budget_bounds_only_nonworker_service(self):
         data = self.decode(self.raw).data()
         bounds = data["exit_bounds"]

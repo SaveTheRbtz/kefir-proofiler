@@ -125,6 +125,8 @@ def main():
     costs.add_argument("timeline", type=Path, help="rendered timeline.html")
     costs.add_argument("--bound-exits", action="store_true",
                        help="allow censored exits only outside proof workers")
+    costs.add_argument("--bound-workers", action="store_true",
+                       help="bound operation shares when a proof worker's final switch is missing")
     costs.add_argument("symbols", nargs="+", help="function name fragments, most specific first")
     model = commands.add_parser("budget", help="test whether faster workers could reach a time goal")
     model.add_argument("timeline", type=Path, help="rendered timeline.html")
@@ -172,7 +174,8 @@ def main():
         elif args.action == "coverage":
             coverage(args.timeline, args.symbols, sys.stdout)
         elif args.action == "account":
-            account(read_timeline(args.timeline), args.symbols, sys.stdout, bound_exits=args.bound_exits)
+            account(read_timeline(args.timeline), args.symbols, sys.stdout,
+                    bound_exits=args.bound_exits, bound_workers=args.bound_workers)
         elif args.action == "budget":
             costs = {}
             for name, path, parse in [("remaining", args.remaining, read_remaining),

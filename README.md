@@ -276,8 +276,24 @@ condition before it writes any CSV.
 python3 proofiler.py account --bound-exits recordings/after/timeline.html infer_miss defeq_with thunk > workers.csv
 ```
 
-A missing switch on a worker prevents this estimate. The recording still
-needs a complete set of exits for a deadline projection.
+If a worker lost its final switch too, check how much that gap could
+change the ranking.
+
+```sh
+python3 proofiler.py account --bound-workers recordings/after/timeline.html infer_miss defeq_with thunk > ranges.csv
+```
+
+**worker_cpu_s** and **fraction** use observed service only. Proofiler
+discards samples from each affected worker’s final dispatch onward.
+A blank fraction means the export has no observed worker service.
+**unknown_worker_ns** is an upper bound for the whole group, repeated
+on each row. Count it once. A row with 3 seconds out of 10 observed and
+up to 2 seconds missing has a **fraction_min** of 3/12 and a
+**fraction_max** of 5/12. Each row gets its own worst case.
+
+These bounds hold the sample estimates fixed. They cover missing exits
+only. For deadline projections, `budget` still requires complete worker
+histories.
 
 ## Could faster workers meet a deadline?
 
