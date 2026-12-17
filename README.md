@@ -565,6 +565,29 @@ the timeline URL to zoom in.
 Recordings without worker labels, including the Windows example, cannot
 identify these groups.
 
+## Are some physical cores empty while others share work?
+
+```sh
+python3 proofiler.py waves recordings/before/timeline.html --export mathlib --cores
+```
+
+Read the `all` row for each window first. `spread_core_s` counts how many
+more physical cores could have run a checker thread if each extra sibling
+had moved to a different empty core. Two extra threads with one empty core
+for 100 ms contribute 0.1 core-seconds. The recording only covers checker
+threads. Other programs may have been using those cores. Moving a thread
+can also cost time or reduce cache reuse.
+
+Then compare the individual cores. `empty_s`, `solo_s` and `shared_s` split
+the window into time with zero, one, or two or more checker threads running
+on that core. `cpu_s` counts each running thread separately.
+`selected_cpu_s` counts only the selected proof workers. Use `window` to
+inspect the same interval in the timeline.
+
+If a final switch is missing, `excluded_s` gives the duration omitted from
+**every** core in that window. Overlapping uncertain intervals count once.
+All times except the window endpoints and `excluded_s` omit these intervals.
+
 ## Why did Proofiler reject an overlap?
 
 Two threads cannot run simultaneously on the same logical CPU. A run can

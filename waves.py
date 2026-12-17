@@ -32,14 +32,29 @@ def windows(data, selected):
         yield previous, data["duration"], "after", 0
 
 
+def worker_windows(data, export):
+    selected = {i for i, (case, _, role) in enumerate(data["threads"])
+                if role == "Worker" and (export is None or data["cases"][case][0] == export)}
+    parts = list(windows(data, selected))
+    return selected, parts
+
+
+def uncertain_intervals(data):
+    for tail in (data.get("exit_bounds") or {}).get("intervals", []):
+        # Round outwards. An omitted exit can supply at most one CPU
+        # during its interval, never during a different gap.
+        a = tail["start_ns"] // 1000
+        b = min(data["duration"], (tail["end_ns"] + 999) // 1000)
+        if a < b:
+            yield a, b
+
+
 def waves(data, export, stream):
     """Sweep the complete recording once, at the displayed microsecond resolution."""
     cpus = sum(len(lanes) for _, lanes in data["cores"])
     if not cpus:
         raise ValueError("missing CPU topology")
-    selected = {i for i, (case, _, role) in enumerate(data["threads"])
-                if role == "Worker" and (export is None or data["cases"][case][0] == export)}
-    parts = list(windows(data, selected))
+    selected, parts = worker_windows(data, export)
     # Same-timestamp changes have zero duration. Insert every window end
     # so a ready thread spanning two windows contributes to both.
     edges = [(b, 0, 0, 0, 0) for _, b, _, _ in parts]
@@ -49,13 +64,8 @@ def waves(data, export, stream):
         run = int(state == "run")
         chosen = run if thread in selected else 0
         edges.extend(((a, run, 1 - run, chosen, 0), (b, -run, run - 1, -chosen, 0)))
-    for tail in (data.get("exit_bounds") or {}).get("intervals", []):
-        # Round outwards. An omitted exit can supply at most one CPU
-        # during its interval, never during a different gap.
-        a = tail["start_ns"] // 1000
-        b = min(data["duration"], (tail["end_ns"] + 999) // 1000)
-        if a < b:
-            edges.extend(((a, 0, 0, 0, 1), (b, 0, 0, 0, -1)))
+    for a, b in uncertain_intervals(data):
+        edges.extend(((a, 0, 0, 0, 1), (b, 0, 0, 0, -1)))
 
     rows = [[0] * 6 for _ in parts]
     index = running = ready = chosen = unknown = 0
