@@ -128,6 +128,8 @@ def main():
     costs.add_argument("symbols", nargs="+", help="function name fragments, most specific first")
     model = commands.add_parser("budget", help="test whether faster workers could reach a time goal")
     model.add_argument("timeline", type=Path, help="rendered timeline.html")
+    model.add_argument("--bound-exits", action="store_true",
+                       help="bound capacity when only non-worker exits are incomplete")
     model.add_argument("--target", type=float, required=True, help="target seconds for the full recording")
     model.add_argument("--factor", type=float, required=True, help="proposed worker speedup")
     scope = model.add_mutually_exclusive_group()
@@ -181,7 +183,7 @@ def main():
                     with path.open(encoding="utf-8", newline="") as f:
                         costs[name] = parse(f)
             budget(read_timeline(args.timeline), args.target, args.factor, args.phases, sys.stdout,
-                   under=args.under, idle_cpu=args.idle_cpu, **costs)
+                   under=args.under, idle_cpu=args.idle_cpu, bound_exits=args.bound_exits, **costs)
         elif args.action == "compare":
             compare(args.left, args.right, html=args.html, bound_exits=args.bound_exits)
             if args.html:

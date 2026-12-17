@@ -301,6 +301,27 @@ describe overlapping constraints, so adding them double-counts work.
 | late teams | Start every export at zero. Keep the delay from its start to its first worker dispatch. This team and every team released later must fit after that delay, even with perfect balancing. |
 | fixed lane | Keep that launch delay and the work assigned to one worker. The thread column is the recording’s thread index. |
 
+If Linux missed a final switch outside the proof workers, use a timeline
+[rendered with exit bounds](#inspect-a-linux-capture-with-a-missing-final-switch) and opt in to the range.
+
+```sh
+python3 proofiler.py budget recordings/before/timeline.html --target 60 --factor 4 --bound-exits
+```
+
+Read **capacity lower** and **capacity upper** as the times with zero
+and the maximum possible missing checker work. The maximum counts
+only free lanes during each incomplete interval. For example, on eight
+logical CPUs, up to 80 ms of missing CPU time adds at most 10 ms to
+the capacity estimate. With `--worker-calls`, the upper time leaves
+less room per call. These limits cover missing switches in one trace.
+They say nothing about variation between runs.
+
+**Same gaps** appears once. Each missing CPU second added to fixed
+work removes one second from the recorded gap. The row shows the
+observed work and gap before that adjustment. Team delays and worker
+times remain unchanged. If a proof worker is missing its own final
+switch, record again. A complete timeline keeps the usual output.
+
 For example, if a team first ran after 38 seconds and a worker used 69 CPU-seconds,
 that lane needs at least 55.25 seconds from the start at 4× speed. A change that
 starts checking sooner or redistributes work can move this constraint.
@@ -555,7 +576,8 @@ affected threads.
 
 Without `--bound-exits`, comparison requires two complete recordings.
 An omitted exit still prevents gap and tail rankings, proof marker
-analysis and `budget`. Use `coverage` to count samples or try
+analysis and a single capacity estimate. If every worker has a complete
+history, try `budget --bound-exits` for a range or
 [`account --bound-exits`](#which-operation-should-get-the-time) for worker CPU.
 Other missing switches, lost events and ambiguous thread identities still
 require a fresh recording.

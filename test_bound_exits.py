@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """One opt-in exception to strict Linux switch accounting."""
 from contextlib import redirect_stdout
+import csv
 from io import StringIO
 import json
 from pathlib import Path
@@ -199,6 +200,48 @@ class BoundExits(unittest.TestCase):
                 account(data, ["kefir"], out, bound_exits=True)
             self.assertEqual(out.getvalue(), "")
             intervals.pop()
+
+    def test_budget_bounds_only_nonworker_service(self):
+        data = self.decode(self.raw).data()
+        bounds = data["exit_bounds"]
+        # A different worker lifetime with the same TID as the missing exit.
+        tail = bounds["intervals"][0]
+        data["cases"].append(["other", 88, 0, 1000000, False])
+        worker = len(data["threads"])
+        data["threads"].append([1, tail["tid"], "Worker"])
+        data["spans"].append([400000, 900000, worker, 1, "run", 0])
+        data["samples"].append([500000, worker, 1, 0, 0, 0])
+        # Only 120 ms of missing CPU time could fit in free lanes.
+        bounds["capacity_gap_ns"] = [1380000000, 1500000000]
+
+        def project(**kwargs):
+            out = StringIO()
+            budget(data, 1, 2, None, out, **kwargs)
+            return {r["constraint"]: r for r in csv.DictReader(StringIO(out.getvalue()))}
+
+        with self.assertRaisesRegex(ValueError, "censored"):
+            project()
+        rows = project(bound_exits=True)
+        low, high = rows["capacity lower"], rows["capacity upper"]
+        self.assertAlmostEqual(float(high["modeled_s"]) - float(low["modeled_s"]), .06)
+        self.assertEqual(low["eligible_s"], high["eligible_s"])
+        self.assertEqual(float(rows["same gaps"]["modeled_s"]), .875)
+        limits = project(bound_exits=True, worker_calls={"other": [(1., 100)]})
+        self.assertEqual(float(limits["capacity lower"]["ns_per_call"])
+                         - float(limits["capacity upper"]["ns_per_call"]), 1200000)
+
+        del data["exit_bounds"]
+        self.assertEqual(project(), project(bound_exits=True))
+        self.assertEqual(project()["same gaps"], rows["same gaps"])
+        data["exit_bounds"] = bounds
+        for bad in (None, [1], [-1, 1], [2, 1], [0, 10**9], [0, True]):
+            bounds["capacity_gap_ns"] = bad
+            with self.assertRaisesRegex(ValueError, "capacity bounds"):
+                project(bound_exits=True)
+        bounds["capacity_gap_ns"] = [0, 1]
+        data["threads"][tail["thread"]][2] = "Worker"
+        with self.assertRaisesRegex(ValueError, "censored Worker"):
+            project(bound_exits=True)
 
     def test_compare_missing_exits_keeps_bounds_and_validates_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -5,6 +5,8 @@ import csv
 from itertools import groupby
 from math import isfinite
 
+from account import check_worker_exits
+
 
 def stack_hits(data, symbols, *, require_matches=False):
     """Yield the set of fragments seen on each sample's visible call path."""
@@ -110,10 +112,28 @@ def _pairings(data, runs, workers, shares):
     return [("favorable", favorable), ("unfavorable", unfavorable)]
 
 
+def _capacity_bounds(data, bound_exits):
+    """Extra non-worker service, in microseconds, for each pool projection."""
+    bounds = data.get("exit_bounds")
+    if not bounds:
+        return (("capacity", 0),)
+    if not bound_exits:
+        raise ValueError("censored exits in timeline, use --bound-exits for non-worker exits")
+    check_worker_exits(data)
+    # The raw gap accounts for overlap. Two missing threads can only add
+    # one CPU-second each second that a single lane was available.
+    gap = bounds.get("capacity_gap_ns")
+    limit = bounds.get("censored_cpu_upper_ns")
+    if (not isinstance(gap, list) or len(gap) != 2 or type(limit) is not int
+            or any(type(x) is not int for x in gap) or not 0 <= gap[0] <= gap[1]
+            or gap[1] - gap[0] > limit):
+        raise ValueError("invalid capacity bounds for censored exits")
+    return (("capacity lower", 0), ("capacity upper", (gap[1] - gap[0]) / 1000))
+
+
 def budget(data, target, factor, phases, stream, *, under=None, remaining=None, split=None,
-           worker_shares=None, worker_calls=None, idle_cpu=None):
-    if data.get("exit_bounds"):
-        raise ValueError("budget requires a timeline without censored exits")
+           worker_shares=None, worker_calls=None, idle_cpu=None, bound_exits=False):
+    capacities = _capacity_bounds(data, bound_exits)
     if not (isfinite(target) and target > 0 and isfinite(factor) and factor >= 1):
         raise ValueError("use positive finite seconds and a finite speedup of at least one")
     n = sum(len(siblings) for _, siblings in data["cores"])
@@ -140,7 +160,8 @@ def budget(data, target, factor, phases, stream, *, under=None, remaining=None, 
         raise ValueError("no dispatched workers in this timeline")
 
     if worker_calls is not None:
-        return _costs(data, target, factor, stream, n, runs, workers, first, worker_calls, idle_cpu or 0.)
+        return _costs(data, target, factor, stream, n, runs, workers, first, worker_calls,
+                      idle_cpu or 0., capacities)
 
     # Preserve the measured gaps. Removing work changes CPU demand,
     # not the recorded amount of time without a running checker.
@@ -199,10 +220,10 @@ def budget(data, target, factor, phases, stream, *, under=None, remaining=None, 
                  + (["pairing"] if worker_shares is not None else []))
     for pairing, fractions in assignments:
         _project(data, target, factor, out, runs, first, fractions, n, measured,
-                 missing / 1e6 if phases or under else "", pairing)
+                 missing / 1e6 if phases or under else "", pairing, capacities)
 
 
-def _project(data, target, factor, out, runs, first, share, n, measured, missing, pairing):
+def _project(data, target, factor, out, runs, first, share, n, measured, missing, pairing, capacities):
     workers = share.keys()
 
     def row(kind, export, delay, fixed, eligible, thread=""):
@@ -216,7 +237,10 @@ def _project(data, target, factor, out, runs, first, share, n, measured, missing
 
     total = sum(runs.values())
     eligible = sum(runs[i] * share[i] for i in workers)
-    row("capacity", "", 0, (total - eligible) / n, eligible / n)
+    for label, extra in capacities:
+        row(label, "", 0, (total + extra - eligible) / n, eligible / n)
+    # Each omitted microsecond of checker work displaces exactly one
+    # microsecond of unused capacity. This sum is the same at either end.
     row("same gaps", "", data["duration"] - measured / n, (total - eligible) / n, eligible / n)
 
     # Let every export start at time zero. Retain only its delay to the
@@ -245,7 +269,7 @@ def _teams(data, workers, first):
     return teams, delays
 
 
-def _costs(data, target, factor, stream, n, runs, workers, first, counts, idle):
+def _costs(data, target, factor, stream, n, runs, workers, first, counts, idle, capacities):
     """Bound one common incremental cost under every within-team assignment."""
     eligible = {name: [part for part, _ in pairs] for name, pairs in counts.items()}
     if any(type(k) is not int or not 0 <= k < 1 << 64 for pairs in counts.values() for _, k in pairs):
@@ -282,4 +306,5 @@ def _costs(data, target, factor, stream, n, runs, workers, first, counts, idle):
                 total += calls
         row("late teams", " + ".join(names), delay + pending / n, total, n)
     other = sum(t for i, t in runs.items() if i not in workers)
-    row("capacity", "", (pending + other + idle * 1e6) / n, total, n)
+    for label, extra in capacities:
+        row(label, "", (pending + other + extra + idle * 1e6) / n, total, n)
