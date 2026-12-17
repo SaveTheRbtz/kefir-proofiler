@@ -15,6 +15,7 @@ import sys
 from account import account
 from budget import budget, read_remaining, read_split, read_worker_calls, read_worker_shares, stack_hits
 from prooftrace import render
+from waves import waves
 
 
 def read_timeline(timeline):
@@ -118,6 +119,9 @@ def main():
     single.add_argument("--bound-exits", action="store_true",
                         help="Linux only: omit ambiguous final dispatches and bound their CPU time")
     single.add_argument("--json", action="store_true", help="also print the full summary as JSON")
+    groups = commands.add_parser("waves", help="measure unused CPUs before, between and during worker groups")
+    groups.add_argument("timeline", type=Path, help="rendered timeline.html")
+    groups.add_argument("--export", help="use workers of one exact export name to set the windows")
     counts = commands.add_parser("coverage", help="count CPU samples by export and symbol as CSV")
     counts.add_argument("timeline", type=Path, help="rendered timeline.html")
     counts.add_argument("symbols", nargs="+", help="case-sensitive fragments of function names")
@@ -171,6 +175,8 @@ def main():
             write(args.samples, args.cpus, args.html, captures=captures,
                   symbols=args.symbol, load=read_timeline, phases=args.phases, compare=args.compare)
             print("Open", args.html.resolve().as_uri())
+        elif args.action == "waves":
+            waves(read_timeline(args.timeline), args.export, sys.stdout)
         elif args.action == "coverage":
             coverage(args.timeline, args.symbols, sys.stdout)
         elif args.action == "account":

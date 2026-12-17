@@ -515,6 +515,34 @@ thread switched out and may include the wait to run after waking. Unseen time
 includes process startup before the reader appears. Recordings without these
 thread roles omit the breakdown.
 
+### Did an earlier start leave a gap later?
+
+A first worker can run briefly and finish before the main proof team is ready.
+For a rendered Linux recording, run the following command with an export name
+from the timeline. Omit `--export` to group all visible workers together.
+
+```sh
+python3 proofiler.py waves recording/timeline.html --export mathlib > windows.csv
+```
+
+Each worker contributes one interval from its first observed run through its
+last. Overlapping or touching intervals form a group. A wait inside a worker's
+lifetime stays inside that group. The rows cover the entire recording, including
+time before and after the selected export. Append the `window` fragment to
+the timeline URL to zoom in.
+
+* Read `selected_cpu_s` as the time those workers actually ran.
+  `other_cpu_s` includes readers and other exports.
+* `gap` counts CPU-seconds outside the recorded checkers. `shortfall` counts
+  the portion with too few running or ready checker threads to use every CPU.
+  Both use all checkers even when you select one export.
+* Min and max bound the effect of missing exit switches within each window,
+  rounded out to displayed microseconds. They describe one recording.
+  Group boundaries use observed runs only.
+
+Recordings without worker labels, including the Windows example, cannot
+identify these groups.
+
 ## Why did Proofiler reject an overlap?
 
 Two threads cannot run simultaneously on the same logical CPU. A run can
