@@ -3,7 +3,7 @@ from csv import DictReader
 from io import StringIO
 import unittest
 
-from waves import waves
+from waves import balance, waves
 
 
 class WorkerWindows(unittest.TestCase):
@@ -54,3 +54,39 @@ class WorkerWindows(unittest.TestCase):
         row, = self.measure()
         self.assertEqual(row["workers"], "2")
         self.assertEqual(row["gap_max_s"], "0.000100")
+
+    def balance(self, name=None):
+        stream = StringIO()
+        balance(self.data, name, stream)
+        return list(DictReader(StringIO(stream.getvalue())))
+
+    def test_balance_separates_exports_and_disjoint_groups(self):
+        a, b, c = self.balance()
+        self.assertEqual((a["export"], b["export"], c["export"]), ("A", "A", "B"))
+        self.assertEqual((a["busiest_tid"], a["workers"], a["max_over_mean"]), ("3", "2", "1.6000"))
+        self.assertEqual(a["worker_cpu_s"], "0.000025")
+        self.assertEqual(b["window"], "#window=60,80")
+        self.assertEqual(self.balance("B"), [c])
+        with self.assertRaisesRegex(ValueError, "no worker CPU time"):
+            self.balance("missing")
+
+    def test_last_worker_can_have_less_cpu_and_more_ready_time(self):
+        self.data["spans"] += [[50, 59, 2, 0, "run", 0], [35, 50, 2, 0, "ready", 0],
+                               [0, 30, 2, 1, "ready", 0]]
+        a, _ = self.balance("A")
+        self.assertEqual((a["busiest_tid"], a["last_tid"]), ("3", "4"))
+        self.assertEqual(a["last_cpu_s"], "0.000014")
+        self.assertEqual(a["last_ready_s"], "0.000015")
+
+    def test_service_is_per_lifetime_and_exit_bound_matches_group(self):
+        self.data["cases"][0].append(100)
+        self.data["threads"][3][1] = 3
+        tail = dict(thread=1, start_ns=50000, end_ns=50123, name="A", pid=100, tid=3)
+        self.data["exit_bounds"] = dict(intervals=[tail], censored_cpu_upper_ns=123)
+        a, b = self.balance("A")
+        self.assertEqual(a["exit_bound_s"], "0.000000123")
+        self.assertEqual(b["exit_bound_s"], "0.000000000")
+        self.assertEqual(b["worker_cpu_s"], "0.000020")
+        tail.update(start_ns=48000, end_ns=48123)
+        with self.assertRaisesRegex(ValueError, "overlaps"):
+            self.balance("A")

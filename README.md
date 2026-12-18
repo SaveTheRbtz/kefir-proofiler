@@ -565,6 +565,32 @@ the timeline URL to zoom in.
 Recordings without worker labels, including the Windows example, cannot
 identify these groups.
 
+### Did the last worker also do the most work?
+
+```sh
+python3 proofiler.py waves recording/timeline.html --balance > workers.csv
+```
+
+Each row groups overlapping worker lifetimes **within one export**. You can
+select one with `--export std`. Open the `window` link fragment to see
+the workers together in the timeline.
+
+1. Start with `worker_cpu_s`. A shorter check can still spend more CPU time.
+   Divide the busiest worker’s CPU time by the group mean to get
+   `max_over_mean`. A value of 1.25 means that worker ran 25% longer than
+   the average member. A group of one always scores 1.
+2. Compare `busiest_tid` with `last_tid`, the thread that last ran. If they
+   differ, inspect `last_cpu_s` and `last_ready_s`. A worker may be ready
+   but unable to get a CPU. Check its start time and waits in the timeline
+   before changing the partition.
+3. Use plain `waves` to see whether other proof checks filled those gaps.
+
+Times cover the first through last observed run of each worker.
+`exit_bound_s` bounds the extra CPU time in missing exit switches for
+the listed workers. A missing switch can change the ranking and group
+boundaries. A worker with no recorded run is absent. Thread IDs can be
+reused, so identify a worker by its export and interval too.
+
 ## Are some physical cores empty while others share work?
 
 ```sh

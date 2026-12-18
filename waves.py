@@ -3,38 +3,54 @@
 import csv
 from itertools import pairwise
 
+from account import check_worker_exits
 
-def windows(data, selected):
-    """Group overlapping worker lifetimes, including waits between runs."""
-    lifetimes = {}
+
+def lifetimes(data, selected):
+    periods = {}
     for start, end, thread, _, state, _ in data["spans"]:
         if thread in selected and state == "run" and start < end:
-            first, last = lifetimes.get(thread, (start, end))
-            lifetimes[thread] = min(first, start), max(last, end)
-    if not lifetimes:
+            first, last = periods.get(thread, (start, end))
+            periods[thread] = min(first, start), max(last, end)
+    if not periods:
         raise ValueError("no worker CPU time for this selection, use a Linux trace with Worker labels")
+    return periods
 
-    groups = []
-    for first, last in sorted(lifetimes.values()):
-        if groups and first <= groups[-1][1]:
-            a, b, count = groups.pop()
-            groups.append((a, max(last, b), count + 1))
-        else:
-            groups.append((first, last, 1))
 
+def overlapping(periods):
+    """Group touching or overlapping lifetimes, including waits between runs."""
+    members = []
+    for thread in sorted(periods, key=periods.get):
+        start, end = periods[thread]
+        if members and start > last:
+            yield first, last, members
+            members = []
+        if not members:
+            first, last = start, end
+        members.append(thread)
+        last = max(last, end)
+    if members:
+        yield first, last, members
+
+
+def windows(data, selected):
     previous = 0
-    for first, last, count in groups:
+    for first, last, members in overlapping(lifetimes(data, selected)):
         if first > previous:
             yield previous, first, "between" if previous else "before", 0
-        yield first, last, "workers", count
+        yield first, last, "workers", len(members)
         previous = last
     if previous < data["duration"]:
         yield previous, data["duration"], "after", 0
 
 
+def worker_ids(data, export):
+    return {i for i, (case, _, role) in enumerate(data["threads"])
+            if role == "Worker" and (export is None or data["cases"][case][0] == export)}
+
+
 def worker_windows(data, export):
-    selected = {i for i, (case, _, role) in enumerate(data["threads"])
-                if role == "Worker" and (export is None or data["cases"][case][0] == export)}
+    selected = worker_ids(data, export)
     parts = list(windows(data, selected))
     return selected, parts
 
@@ -94,3 +110,41 @@ def waves(data, export, stream):
                      "gap_min_s", "gap_max_s", "shortfall_min_s", "shortfall_max_s", "window"])
     for (a, b, kind, count), row in zip(parts, rows, strict=True):
         writer.writerow([kind, count, *(f"{t / 1e6:.6f}" for t in (a, b, *row)), f"#window={a},{b}"])
+
+
+def balance(data, export, stream):
+    """Distinguish CPU demand from the last observed finish within each export."""
+    tails = check_worker_exits(data, bound_workers=True) if data.get("exit_bounds") else {}
+    periods = lifetimes(data, worker_ids(data, export))
+    cases = {}
+    for thread, period in periods.items():
+        case = data["threads"][thread][0]
+        if thread in tails and period[1] > tails[thread][0]:
+            raise ValueError("recorded service overlaps censored worker exit")
+        cases.setdefault(case, {})[thread] = period
+    cpu = dict.fromkeys(periods, 0)
+    ready = dict.fromkeys(periods, 0)
+    for start, end, thread, _, state, _ in data["spans"]:
+        if thread in periods and state in ("run", "ready"):
+            first, last = periods[thread]
+            totals = cpu if state == "run" else ready
+            totals[thread] += max(0, min(last, end) - max(first, start))
+
+    writer = csv.writer(stream, lineterminator="\n")
+    writer.writerow(["export", "start_s", "end_s", "workers", "worker_cpu_s", "mean_cpu_s",
+                     "max_cpu_s", "max_over_mean", "busiest_tid", "last_tid", "last_cpu_s",
+                     "last_ready_s", "exit_bound_s", "window"])
+    for case, workers in sorted(cases.items()):
+        for a, b, members in overlapping(workers):
+            total = sum(cpu[t] for t in members)
+            mean = total / len(members)
+            busiest = max(members, key=cpu.get)
+            last = max(members, key=lambda t: workers[t][1])
+            # This bound covers only the reported workers. An omitted final
+            # dispatch can change the ranking or the group boundaries.
+            extra_ns = sum(tails[t][1] for t in members if t in tails)
+            writer.writerow([data["cases"][case][0], f"{a / 1e6:.6f}", f"{b / 1e6:.6f}", len(members),
+                             *(f"{t / 1e6:.6f}" for t in (total, mean, cpu[busiest])),
+                             f"{cpu[busiest] / mean:.4f}", data["threads"][busiest][1],
+                             data["threads"][last][1], f"{cpu[last] / 1e6:.6f}",
+                             f"{ready[last] / 1e6:.6f}", f"{extra_ns / 1e9:.9f}", f"#window={a},{b}"])
