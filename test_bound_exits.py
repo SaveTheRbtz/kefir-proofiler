@@ -43,6 +43,22 @@ class BoundExits(unittest.TestCase):
         clean = self.raw.replace("77/78 [001]", "77/78 [002]")
         self.assertEqual(self.decode(clean).data(), self.decode(clean, enabled=False).data())
 
+    def test_launcher_exec_preserves_one_dispatch(self):
+        clean = self.raw.replace("77/78 [001]", "77/78 [002]")
+        start, rest = clean.split("\n", 1)
+        launch = start.replace("kefir", "nice")
+        checker = start.replace("900.000", "900.005")
+        for enabled in (False, True):
+            self.assertEqual(self.decode(clean, enabled=enabled).data(),
+                             self.decode("\n".join((launch, checker, rest)), enabled=enabled).data())
+            for invalid in (checker.replace("[000]", "[001]"),
+                            "8/8 [000] 900.003000000: PERF_RECORD_SWITCH OUT preempt\n" + checker,
+                            "77/78 [000] 900.003000000: PERF_RECORD_SWITCH IN\n" + checker,
+                            "8/8 [000] 900.003000000: PERF_RECORD_FORK(8:10):(8:8)\n" + checker):
+                with self.subTest(invalid=invalid, enabled=enabled), self.assertRaisesRegex(
+                        ValueError, "single active leader"):
+                    self.decode("\n".join((launch, invalid, rest)), enabled=enabled)
+
     def test_exclude_the_entire_tail_even_before_the_witness(self):
         data = self.decode(self.raw).data()
         bounds = data["exit_bounds"]

@@ -234,6 +234,16 @@ def linux(trace, start, lines, *, inlines=None, bound_exits=False):
         # Keep the first contrary dispatch, even from a filtered-out task.
         # Compare at the raw clock's resolution before rounding for display.
         switch_in = event == "PERF_RECORD_SWITCH IN"
+        # A single-threaded launcher (e.g. nice) can exec the checker
+        # on the same dispatch. Include its CPU time in the process.
+        # Check the dispatch before treating exec as a conflicting owner.
+        if event.startswith("PERF_RECORD_COMM exec:") and key in trace.live:
+            i = trace.live[key]
+            if (tid != pid or i not in active or owners.get(cpu) != i
+                    or active[i][0] > stamp or i in interrupted or i in stack
+                    or any(p == pid and t != tid for p, t in trace.live)):
+                raise ValueError(f"exec outside a single active leader for PID {pid}")
+            continue
         if event.startswith(("PERF_RECORD_SWITCH IN", "PERF_RECORD_COMM exec:")):
             if cpu in owners:
                 interrupted.setdefault(owners[cpu], (stamp, pid, tid, switch_in))
