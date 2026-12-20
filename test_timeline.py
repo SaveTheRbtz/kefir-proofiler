@@ -117,6 +117,32 @@ class TimeBudget(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "individual waves"):
                 self.rows(waves=True, **{arg: {}})
 
+    def test_missing_worker_exit_can_change_the_limit_but_not_the_group(self):
+        tail = dict(thread=1, name="a", pid=7, tid=9, start_ns=3_000_000_000, end_ns=3_200_000_000)
+        bounds = dict(intervals=[tail], censored_cpu_upper_ns=200_000_000,
+                      capacity_gap_ns=[5_800_000_000, 6_000_000_000])
+        self.data["exit_bounds"] = bounds
+        self.data["threads"].append([0, 10, "Worker"])
+        self.data["spans"].append([4_000_000, 6_000_000, 3, 0, "run", 0])
+        with self.assertRaisesRegex(ValueError, "censored Worker"):
+            self.rows(bound_exits=True, waves=True)
+        with self.assertRaisesRegex(ValueError, "all-worker"):
+            self.rows(bound_workers=True, remaining={"a": .5})
+        rows = self.rows(waves=True, bound_workers=True)
+        values = {r["constraint"]: float(r["modeled_s"]) for r in rows}
+        self.assertAlmostEqual(values["capacity upper"] - values["capacity lower"], .1)
+        self.assertAlmostEqual(values["same gaps upper"] - values["same gaps lower"], .05)
+        self.assertAlmostEqual(values["fixed lane upper"] - values["fixed lane lower"], .1)
+        self.assertAlmostEqual(values["late teams upper"] - values["late teams lower"], .05)
+        self.assertEqual([r["export"] for r in rows if r["constraint"] == "fixed lane upper"], ["a"])
+        tail.update(end_ns=4_000_000_000)
+        bounds.update(censored_cpu_upper_ns=1_000_000_000)
+        with self.assertRaisesRegex(ValueError, "merge"):
+            self.rows(waves=True, bound_workers=True)
+        self.data["spans"][1][1] += 1
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            self.rows(waves=True, bound_workers=True)
+
     def test_late_launch_and_combined_service(self):
         cap, gaps, lane_b, pool_b, lane_a, pool_a = self.rows()
         self.assertEqual(float(cap["modeled_s"]), 1.5)

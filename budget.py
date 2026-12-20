@@ -113,14 +113,14 @@ def _pairings(data, runs, workers, shares):
     return [("favorable", favorable), ("unfavorable", unfavorable)]
 
 
-def _capacity_bounds(data, bound_exits):
-    """Extra non-worker service, in microseconds, for each pool projection."""
+def _capacity_bounds(data, bound_exits, bound_workers):
+    """Bound extra pool service and retain any individual worker cutoffs."""
     bounds = data.get("exit_bounds")
     if not bounds:
-        return (("capacity", 0),)
-    if not bound_exits:
+        return (("capacity", 0),), {}
+    if not (bound_exits or bound_workers):
         raise ValueError("censored exits in timeline, use --bound-exits for non-worker exits")
-    check_worker_exits(data)
+    tails = check_worker_exits(data, bound_workers=bound_workers)
     # The raw gap accounts for overlap. Two missing threads can only add
     # one CPU-second each second that a single lane was available.
     gap = bounds.get("capacity_gap_ns")
@@ -129,12 +129,18 @@ def _capacity_bounds(data, bound_exits):
             or any(type(x) is not int for x in gap) or not 0 <= gap[0] <= gap[1]
             or gap[1] - gap[0] > limit):
         raise ValueError("invalid capacity bounds for censored exits")
-    return (("capacity lower", 0), ("capacity upper", (gap[1] - gap[0]) / 1000))
+    # For the conservative upper time, allow every extra CPU second
+    # to stay at the original speed, even if part belonged to a worker.
+    return (("capacity lower", 0), ("capacity upper", (gap[1] - gap[0]) / 1000)), tails
 
 
 def budget(data, target, factor, phases, stream, *, under=None, remaining=None, split=None,
-           worker_shares=None, worker_calls=None, idle_cpu=None, bound_exits=False, waves=False):
-    capacities = _capacity_bounds(data, bound_exits)
+           worker_shares=None, worker_calls=None, idle_cpu=None, bound_exits=False,
+           waves=False, bound_workers=False):
+    capacities, tails = _capacity_bounds(data, bound_exits, bound_workers)
+    if tails and (phases or under or any(x is not None for x in
+                 (worker_shares, worker_calls, remaining, split))):
+        raise ValueError("incomplete worker exits need an all-worker speedup")
     if not (isfinite(target) and target > 0 and isfinite(factor) and factor >= 1):
         raise ValueError("use positive finite seconds and a finite speedup of at least one")
     n = sum(len(siblings) for _, siblings in data["cores"])
@@ -219,18 +225,39 @@ def budget(data, target, factor, phases, stream, *, under=None, remaining=None, 
     if worker_shares is not None:
         assignments = _pairings(data, runs, workers, worker_shares)
     launches = _launches(data, workers, first, waves)
+    limits = _worker_limits(data, launches, workers, tails) if tails else {}
     out.writerow(["constraint", "export", "thread", "delay_s", "fixed_s", "eligible_s",
                   "required_factor", "modeled_s", "unsampled_worker_cpu_s"]
                  + (["pairing"] if worker_shares is not None else []) + (["wave"] if waves else []))
     for pairing, fractions in assignments:
         _project(data, target, factor, out, runs, launches, fractions, n, measured,
-                 missing / 1e6 if phases or under else "", pairing, capacities, waves)
+                 missing / 1e6 if phases or under else "", pairing, capacities, waves, limits)
 
 
-def _project(data, target, factor, out, runs, launches, share, n, measured, missing, pairing, capacities, waves):
+def _worker_limits(data, launches, workers, tails):
+    """Check that possible extra runtime cannot change observed release groups."""
+    times = lifetimes(data, workers)
+    for thread, (cutoff, _) in tails.items():
+        if thread not in times or times[thread][1] > cutoff:
+            raise ValueError("missing or overlapping worker service before censored exit")
+    ends = {t["thread"]: round(t["end_ns"] / 1000) for t in data["exit_bounds"]["intervals"]}
+    later = {}
+    for delay, case, _, members in launches:  # Latest release first, per export.
+        if case in later and any(i in tails and ends[i] >= later[case] for i in members):
+            raise ValueError("censored worker could merge release groups")
+        later[case] = data["cases"][case][2] + delay
+    return {i: ns / 1000 for i, (_, ns) in tails.items()}
+
+
+def _project(data, target, factor, out, runs, launches, share, n, measured, missing,
+             pairing, capacities, waves, limits):
     workers = share.keys()
 
-    def row(kind, export, delay, fixed, eligible, thread="", wave=""):
+    def row(kind, export, delay, fixed, eligible, thread="", wave="", extra=0):
+        if extra:
+            row(kind + " lower", export, delay, fixed, eligible, thread, wave)
+            row(kind + " upper", export, delay, fixed, eligible + extra, thread, wave)
+            return
         # All three inputs are wall microseconds. A pool divides service by n.
         slack = target * 1e6 - delay - fixed
         needed = "impossible" if slack <= 0 else round(max(1., eligible / slack), 4)
@@ -243,12 +270,19 @@ def _project(data, target, factor, out, runs, launches, share, n, measured, miss
     eligible = sum(runs[i] * share[i] for i in workers)
     for label, extra in capacities:
         row(label, "", 0, (total + extra - eligible) / n, eligible / n)
-    # Each omitted microsecond of checker work displaces exactly one
-    # microsecond of unused capacity. This sum is the same at either end.
-    row("same gaps", "", data["duration"] - measured / n, (total - eligible) / n, eligible / n)
+    # Missing CPU service displaces an equal amount of unused capacity.
+    # Only extra worker service can make this projection finish sooner.
+    gap = data["duration"] - measured / n
+    fixed = (total - eligible) / n
+    if limits:
+        extra = min(sum(limits.values()), capacities[-1][1]) / n
+        row("same gaps lower", "", gap - extra, fixed, eligible / n + extra)
+        row("same gaps upper", "", gap, fixed, eligible / n)
+    else:
+        row("same gaps", "", gap, fixed, eligible / n)
 
     # Work released at a given delay competes with every later group.
-    pending = adjustable = 0.
+    pending = adjustable = uncertain = 0.
     for delay, group in groupby(launches, key=lambda g: g[0]):
         names, numbers = [], []
         for _, case, number, members in group:
@@ -259,9 +293,11 @@ def _project(data, target, factor, out, runs, launches, share, n, measured, miss
                 work = runs[i] * share[i]
                 pending += runs[i]
                 adjustable += work
-                row("fixed lane", name, delay, runs[i] - work, work, i, number)
+                extra = limits.get(i, 0)
+                uncertain += extra
+                row("fixed lane", name, delay, runs[i] - work, work, i, number, extra)
         row("late teams", " + ".join(names), delay, (pending - adjustable) / n, adjustable / n,
-            wave=" + ".join(numbers))
+            wave=" + ".join(numbers), extra=uncertain / n)
 
 
 def _launches(data, workers, first, waves):

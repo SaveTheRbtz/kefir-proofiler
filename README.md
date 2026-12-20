@@ -377,8 +377,24 @@ They say nothing about variation between runs.
 **Same gaps** appears once. Each missing CPU second added to fixed
 work removes one second from the recorded gap. The row shows the
 observed work and gap before that adjustment. Team delays and worker
-times remain unchanged. If a proof worker is missing its own final
-switch, record again. A complete timeline keeps the usual output.
+times remain unchanged. A complete timeline keeps the usual output.
+
+If a **worker** is missing its last switch, try an all-worker estimate.
+
+~~~sh
+python3 proofiler.py budget recordings/before/timeline.html --target 60 --factor 2 --waves --bound-workers
+~~~
+
+Affected constraints have **lower** and **upper** rows. A lane can
+gain at most the duration of its missing interval. The late teams
+estimate allows every affected lane its full interval. The capacity
+upper estimate counts only time that could fit on free CPUs and
+conservatively keeps it at original speed. The same gaps estimate can
+finish earlier if missing worker time also speeds up. These are outer
+bounds. The extremes need not occur together.
+
+Record again if a possible exit could join two waves or if you need
+to select only part of a worker's time.
 
 For example, if a team first ran after 38 seconds and a worker used 69 CPU-seconds,
 that lane needs at least 55.25 seconds from the start at 4× speed. A change that
