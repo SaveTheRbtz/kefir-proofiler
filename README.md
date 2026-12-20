@@ -339,6 +339,26 @@ describe overlapping constraints, so adding them double-counts work.
 | late teams | Start every export at zero. Keep the delay from its start to its first worker dispatch. This team and every team released later must fit after that delay, even with perfect balancing. |
 | fixed lane | Keep that launch delay and the work assigned to one worker. The thread column is the recording’s thread index. |
 
+If a reader releases more work while it parses, keep each group's own start delay.
+
+```sh
+python3 proofiler.py budget recordings/before/timeline.html --target 60 --factor 2 --waves
+```
+
+Read the **wave** column from 1 within each export. For example, a last
+group that starts 50 seconds into a check and needs 24 CPU-seconds
+cannot finish before 53 seconds on eight CPUs at the original rate.
+The **late teams** row includes work from all groups released at that
+delay or later. For simultaneous releases, wave numbers follow the
+order of export names on the row.
+
+Proofiler groups touching or overlapping worker lifetimes, from first
+to last recorded CPU use. A persistent worker can span several input
+blocks. Scheduling can delay a first run. Use this estimate to test the
+effect of keeping observed starts fixed. A change that also moves a
+start needs another recording. Per-export worker counts and shares
+lack the assignment to each group, so use them without `--waves`.
+
 If Linux missed a final switch outside the proof workers, use a timeline
 [rendered with exit bounds](#inspect-a-linux-capture-with-a-missing-final-switch) and opt in to the range.
 

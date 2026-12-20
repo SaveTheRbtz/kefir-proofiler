@@ -71,6 +71,52 @@ class TimeBudget(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no dispatched workers"):
             account(self.data, ["x"], out)
 
+    def test_released_waves_count_each_worker_once(self):
+        # A reused TID starts in a second group. The other export already
+        # runs at that time. It must neither join nor bridge these groups.
+        self.data["threads"].append([0, 9, "Worker"])
+        self.data["spans"].append([4_000_000, 6_000_000, 3, 0, "run", 0])
+        pooled = self.rows()
+        split = self.rows(waves=True)
+        self.assertNotIn("wave", pooled[0])
+        for i in (0, 1):
+            self.assertEqual(split[i], dict(pooled[i], wave=""))
+        self.assertEqual([(r["export"], r["wave"], r["delay_s"], r["eligible_s"])
+                          for r in split if r["constraint"] == "late teams"],
+                         [("a", "2", "4.0", "1.0"), ("b", "1", "2.0", "2.0"),
+                          ("a", "1", "1.0", "3.0")])
+        self.assertEqual(split[2]["required_factor"], "impossible")
+        self.assertEqual(float(split[2]["modeled_s"]), 5)
+        self.assertEqual(float(split[3]["modeled_s"]), 4.5)
+        partial = self.rows(waves=True, split={"a": (.25, .5)})
+        self.assertEqual(float(partial[2]["modeled_s"]), 5)
+        self.assertEqual(float(partial[3]["modeled_s"]), 4.5)
+        # Touching lifetimes are one release even if no CPUs run in parallel.
+        self.data["spans"][-1][0] = 3_000_000
+        self.assertEqual(self.rows(waves=True), [
+            dict(r, wave="" if i < 2 else "1") for i, r in enumerate(self.rows())])
+
+    def test_empty_runtime_cannot_bridge_two_releases(self):
+        self.data["threads"].append([0, 5, "Worker"])
+        self.data["spans"].extend([[500_000, 500_000, 1, 0, "run", 0],
+                                   [3_000_000, 3_000_000, 3, 0, "run", 0],
+                                   [4_000_000, 6_000_000, 3, 0, "run", 0]])
+        launches = [(r["wave"], r["delay_s"]) for r in self.rows(waves=True)
+                    if r["export"] == "a" and r["constraint"] == "fixed lane"]
+        self.assertEqual(launches, [("2", "4.0"), ("1", "1.0")])
+
+    def test_tied_releases_and_unknown_wave_membership(self):
+        self.data["threads"].append([0, 10, "Worker"])
+        self.data["spans"].append([4_000_000, 6_000_000, 3, 0, "run", 0])
+        self.data["cases"][1][2] = 0
+        self.data["spans"][2][0] = 4_000_000
+        late = [r for r in self.rows(waves=True) if r["constraint"] == "late teams"]
+        self.assertEqual((late[0]["export"], late[0]["wave"]), ("a + b", "2 + 1"))
+        self.assertEqual(float(late[0]["eligible_s"]), 1.5)
+        for arg in ("worker_calls", "worker_shares"):
+            with self.assertRaisesRegex(ValueError, "individual waves"):
+                self.rows(waves=True, **{arg: {}})
+
     def test_late_launch_and_combined_service(self):
         cap, gaps, lane_b, pool_b, lane_a, pool_a = self.rows()
         self.assertEqual(float(cap["modeled_s"]), 1.5)

@@ -6,6 +6,7 @@ from itertools import groupby
 from math import isfinite
 
 from account import check_worker_exits
+from waves import lifetimes, overlapping
 
 
 def stack_hits(data, symbols, *, require_matches=False):
@@ -132,7 +133,7 @@ def _capacity_bounds(data, bound_exits):
 
 
 def budget(data, target, factor, phases, stream, *, under=None, remaining=None, split=None,
-           worker_shares=None, worker_calls=None, idle_cpu=None, bound_exits=False):
+           worker_shares=None, worker_calls=None, idle_cpu=None, bound_exits=False, waves=False):
     capacities = _capacity_bounds(data, bound_exits)
     if not (isfinite(target) and target > 0 and isfinite(factor) and factor >= 1):
         raise ValueError("use positive finite seconds and a finite speedup of at least one")
@@ -142,6 +143,8 @@ def budget(data, target, factor, phases, stream, *, under=None, remaining=None, 
 
     if idle_cpu is not None and (worker_calls is None or not isfinite(idle_cpu) or idle_cpu < 0):
         raise ValueError("use --idle-cpu with --worker-calls and nonnegative finite CPU seconds")
+    if waves and (worker_calls is not None or worker_shares is not None):
+        raise ValueError("per-export counts and shares cannot identify individual waves")
     if worker_calls is not None and worker_shares is not None:
         raise ValueError("choose worker shares or worker calls")
     if ((worker_shares is not None or worker_calls is not None)
@@ -152,7 +155,7 @@ def budget(data, target, factor, phases, stream, *, under=None, remaining=None, 
     runs = Counter()
     first = {}
     for start, end, i, _, state, _ in data["spans"]:
-        if state == "run":
+        if state == "run" and (not waves or start < end):
             runs[i] += end - start
             first[i] = min(first.get(i, start), start)
     workers = {i for i in runs if data["threads"][i][2] == "Worker"}
@@ -215,25 +218,26 @@ def budget(data, target, factor, phases, stream, *, under=None, remaining=None, 
     assignments = [("", share)]
     if worker_shares is not None:
         assignments = _pairings(data, runs, workers, worker_shares)
+    launches = _launches(data, workers, first, waves)
     out.writerow(["constraint", "export", "thread", "delay_s", "fixed_s", "eligible_s",
                   "required_factor", "modeled_s", "unsampled_worker_cpu_s"]
-                 + (["pairing"] if worker_shares is not None else []))
+                 + (["pairing"] if worker_shares is not None else []) + (["wave"] if waves else []))
     for pairing, fractions in assignments:
-        _project(data, target, factor, out, runs, first, fractions, n, measured,
-                 missing / 1e6 if phases or under else "", pairing, capacities)
+        _project(data, target, factor, out, runs, launches, fractions, n, measured,
+                 missing / 1e6 if phases or under else "", pairing, capacities, waves)
 
 
-def _project(data, target, factor, out, runs, first, share, n, measured, missing, pairing, capacities):
+def _project(data, target, factor, out, runs, launches, share, n, measured, missing, pairing, capacities, waves):
     workers = share.keys()
 
-    def row(kind, export, delay, fixed, eligible, thread=""):
+    def row(kind, export, delay, fixed, eligible, thread="", wave=""):
         # All three inputs are wall microseconds. A pool divides service by n.
         slack = target * 1e6 - delay - fixed
         needed = "impossible" if slack <= 0 else round(max(1., eligible / slack), 4)
         seconds = [round(t / 1e6, 6) for t in (delay, fixed, eligible)]
         finish = (delay + fixed + eligible / factor) / 1e6
         out.writerow([kind, export, thread, *seconds, needed, round(finish, 6),
-                      missing] + ([pairing] if pairing else []))
+                      missing] + ([pairing] if pairing else []) + ([wave] if waves else []))
 
     total = sum(runs.values())
     eligible = sum(runs[i] * share[i] for i in workers)
@@ -243,22 +247,37 @@ def _project(data, target, factor, out, runs, first, share, n, measured, missing
     # microsecond of unused capacity. This sum is the same at either end.
     row("same gaps", "", data["duration"] - measured / n, (total - eligible) / n, eligible / n)
 
-    # Let every export start at time zero. Retain only its delay to the
-    # first worker. After any such delay, *all* later teams must still fit.
-    teams, delays = _teams(data, workers, first)
+    # Work released at a given delay competes with every later group.
     pending = adjustable = 0.
-    order = sorted(teams, key=lambda c: (-delays[c], c))
-    for delay, group in groupby(order, delays.get):
-        names = []
-        for c in group:
-            name = data["cases"][c][0]
+    for delay, group in groupby(launches, key=lambda g: g[0]):
+        names, numbers = [], []
+        for _, case, number, members in group:
+            name = data["cases"][case][0]
             names.append(name)
-            for i in sorted(teams[c]):
+            numbers.append(str(number))
+            for i in sorted(members):
                 work = runs[i] * share[i]
                 pending += runs[i]
                 adjustable += work
-                row("fixed lane", name, delay, runs[i] - work, work, i)
-        row("late teams", " + ".join(names), delay, (pending - adjustable) / n, adjustable / n)
+                row("fixed lane", name, delay, runs[i] - work, work, i, number)
+        row("late teams", " + ".join(names), delay, (pending - adjustable) / n, adjustable / n,
+            wave=" + ".join(numbers))
+
+
+def _launches(data, workers, first, waves):
+    teams, delays = _teams(data, workers, first)
+    groups = []
+    if waves:
+        # Group each export separately. A long worker on another proof
+        # cannot bridge a gap between two releases of this one.
+        times = lifetimes(data, workers)
+        for case, team in teams.items():
+            windows = overlapping({i: times[i] for i in team})
+            for number, (start, _, members) in enumerate(windows, 1):
+                groups.append((start - data["cases"][case][2], case, number, members))
+    else:
+        groups = [(delays[c], c, 1, team) for c, team in teams.items()]
+    return sorted(groups, key=lambda g: (-g[0], g[1]))
 
 
 def _teams(data, workers, first):
