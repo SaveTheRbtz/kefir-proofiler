@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 from csv import DictReader
 from io import StringIO
+import json
 import unittest
 
-from waves import balance, waves
+from waves import balance, gaps, waves
 
 
 class WorkerWindows(unittest.TestCase):
@@ -37,6 +38,35 @@ class WorkerWindows(unittest.TestCase):
             capacity = 2 * (float(r["end_s"]) - float(r["start_s"]))
             self.assertAlmostEqual(capacity, sum(float(r[k]) for k in
                                    ("selected_cpu_s", "other_cpu_s", "gap_max_s")))
+
+    def test_gaps_rank_all_runnable_work_and_include_boundary_starts(self):
+        self.data["cases"] = [["A", 1, 0], ["B", 2, 5], ["C, extra", 3, 60]]
+        stream = StringIO()
+        gaps(self.data, "A", stream)
+        rows = list(DictReader(StringIO(stream.getvalue())))
+        self.assertEqual([x["phase"] for x in rows], ["after", "before", "between"])
+        ref = {r["phase"]: r for r in self.measure() if r["phase"] != "workers"}
+        for r in rows:
+            for field in ("window", "shortfall_min_s", "shortfall_max_s"):
+                self.assertEqual(r[field], ref[r["phase"]][field])
+        self.assertEqual(json.loads(rows[0]["active_exports"]), ["A"])
+        self.assertEqual(rows[0]["ready_s"], "0.000010")
+        self.assertEqual((rows[0]["later_starts"], rows[0]["next_export"]), ("0", ""))
+        self.assertEqual(rows[1]["run_s"], "0.000015")
+        self.assertEqual(set(json.loads(rows[2]["active_exports"])), {"A", "B"})
+        self.assertEqual(rows[2]["ready_s"], "0.000010")
+        self.assertEqual((rows[2]["later_starts"], rows[2]["next_export"]), ("1", "C, extra"))
+
+    def test_gaps_bound_an_absent_thread_without_naming_it(self):
+        self.data["cases"] = [["A", 1, 0], ["B", 2, 5]]
+        self.data["spans"] = [s for s in self.data["spans"] if s[4] != "ready"]
+        self.data["exit_bounds"] = {"intervals": [{"thread": 0, "start_ns": 93001, "end_ns": 96999}]}
+        stream = StringIO()
+        gaps(self.data, None, stream)
+        tail = next(r for r in DictReader(StringIO(stream.getvalue())) if r["phase"] == "after")
+        self.assertEqual(tail["window"], "#window=80,100")
+        self.assertEqual((tail["shortfall_min_s"], tail["shortfall_max_s"]), ("0.000036", "0.000040"))
+        self.assertEqual(tail["active_exports"], "[]")
 
     def test_missing_exit_only_covers_its_own_window(self):
         self.data["exit_bounds"] = {"intervals": [{"thread": 0, "start_ns": 93001, "end_ns": 96999}]}

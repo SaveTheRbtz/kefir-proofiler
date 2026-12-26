@@ -16,7 +16,7 @@ from account import account
 from cores import core_usage
 from budget import budget, read_remaining, read_split, read_worker_calls, read_worker_shares, stack_hits
 from prooftrace import render
-from waves import balance, waves
+from waves import balance, gaps, waves
 
 
 def read_timeline(timeline):
@@ -125,9 +125,14 @@ def main():
     groups = commands.add_parser("waves", help="measure unused CPUs before, between and during worker groups")
     groups.add_argument("timeline", type=Path, help="rendered timeline.html")
     groups.add_argument("--export", help="use workers of one exact export name to set the windows")
+    groups.set_defaults(measure=waves)
     view = groups.add_mutually_exclusive_group()
-    view.add_argument("--balance", action="store_true", help="compare CPU demand and last finish per export")
-    view.add_argument("--cores", action="store_true", help="show occupancy per physical core and worker group")
+    view.add_argument("--balance", dest="measure", action="store_const", const=balance,
+                      help="compare CPU demand and last finish per export")
+    view.add_argument("--gaps", dest="measure", action="store_const", const=gaps,
+                      help="rank gaps and show active and later exports")
+    view.add_argument("--cores", dest="measure", action="store_const", const=core_usage,
+                      help="show occupancy per physical core and worker group")
     counts = commands.add_parser("coverage", help="count CPU samples by export and symbol as CSV")
     counts.add_argument("timeline", type=Path, help="rendered timeline.html")
     counts.add_argument("symbols", nargs="+", help="case-sensitive fragments of function names")
@@ -190,8 +195,7 @@ def main():
                   read_pauses=args.read_pauses)
             print("Open", args.html.resolve().as_uri())
         elif args.action == "waves":
-            measure = core_usage if args.cores else balance if args.balance else waves
-            measure(read_timeline(args.timeline), args.export, sys.stdout)
+            args.measure(read_timeline(args.timeline), args.export, sys.stdout)
         elif args.action == "coverage":
             coverage(args.timeline, args.symbols, sys.stdout)
         elif args.action == "account":

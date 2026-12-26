@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Measure capacity before, between and during worker groups in a rendered trace."""
 import csv
+import json
+from bisect import bisect_left, bisect_right
+from collections import Counter
 from itertools import pairwise
 
 from account import check_worker_exits
@@ -65,7 +68,7 @@ def uncertain_intervals(data):
             yield a, b
 
 
-def waves(data, export, stream):
+def _measure(data, export):
     """Sweep the complete recording once, at the displayed microsecond resolution."""
     cpus = sum(len(lanes) for _, lanes in data["cores"])
     if not cpus:
@@ -105,11 +108,55 @@ def waves(data, export, stream):
         values = chosen, running - chosen, max(0, free - unknown), free, max(0, short - unknown), short
         for i, n in enumerate(values):
             rows[index][i] += elapsed * n
+    return parts, rows
+
+
+def waves(data, export, stream):
+    parts, rows = _measure(data, export)
     writer = csv.writer(stream, lineterminator="\n")
     writer.writerow(["phase", "workers", "start_s", "end_s", "selected_cpu_s", "other_cpu_s",
                      "gap_min_s", "gap_max_s", "shortfall_min_s", "shortfall_max_s", "window"])
     for (a, b, kind, count), row in zip(parts, rows, strict=True):
         writer.writerow([kind, count, *(f"{t / 1e6:.6f}" for t in (a, b, *row)), f"#window={a},{b}"])
+
+
+def gaps(data, export, stream):
+    """Rank intervals outside the selected worker groups by confirmed shortfall."""
+    parts, rows = _measure(data, export)
+    windows = [(a, b, phase, row) for (a, b, phase, _), row in zip(parts, rows, strict=True)
+               if phase != "workers"]
+    ends = [b for _, b, _, _ in windows]
+    if any(len(case) < 3 for case in data["cases"]):
+        raise ValueError("missing export start times")
+    starts = sorted((case[2], case[0]) for case in data["cases"])
+    active = [Counter() for _ in windows]
+    ready = [0] * len(windows)
+    # A ready span can cross several groups. Charge only its intersections
+    # with the reported half-open windows, including time on other exports.
+    for start, end, thread, _, state, _ in data["spans"]:
+        if state not in ("run", "ready") or start >= end:
+            continue
+        case = data["threads"][thread][0]
+        for i in range(bisect_right(ends, start), len(windows)):
+            a, b, *_ = windows[i]
+            if a >= end:
+                break
+            duration = min(b, end) - max(a, start)
+            active[i][case] += duration
+            if state == "ready":
+                ready[i] += duration
+
+    writer = csv.writer(stream, lineterminator="\n")
+    writer.writerow(["phase", "start_s", "end_s", "shortfall_min_s", "shortfall_max_s",
+                     "run_s", "ready_s", "active_exports", "later_starts", "next_export", "window"])
+    for i in sorted(range(len(windows)), key=lambda i: windows[i][3][-2:], reverse=True):
+        a, b, phase, row = windows[i]
+        _, run, _, _, lower, upper = row
+        names = [data["cases"][k][0] for k, _ in active[i].most_common()]
+        later = bisect_left(starts, (b,))
+        writer.writerow([phase, *(f"{v / 1e6:.6f}" for v in (a, b, lower, upper, run, ready[i])),
+                         json.dumps(names, ensure_ascii=False), len(starts) - later,
+                         starts[later][1] if later < len(starts) else "", f"#window={a},{b}"])
 
 
 def balance(data, export, stream):

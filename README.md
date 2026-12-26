@@ -626,6 +626,24 @@ the timeline URL to zoom in.
 Recordings without worker labels, including the Windows example, cannot
 identify these groups.
 
+### Which proofs could run during a gap?
+
+```sh
+python3 proofiler.py waves recording/timeline.html --gaps
+```
+
+Start with the first row. It has the largest confirmed shortfall outside
+the selected worker groups. Append its `window` to the timeline URL.
+Use `--export mathlib` to set the boundaries from just that proof.
+
+* `active_exports` lists checks that ran or were ready in that window,
+  busiest first by combined run and ready time. `run_s` and `ready_s`
+  sum those times across all recorded threads.
+* `later_starts` counts checks whose recorded start is at or after the
+  end of the window. `next_export` names the first. A later launch
+  suggests a scheduling experiment. The trace cannot tell you whether
+  the input was available or enough memory was free to start it earlier.
+
 ### Did the last worker also do the most work?
 
 ```sh
