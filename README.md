@@ -589,6 +589,15 @@ thread switched out and may include the wait to run after waking. Unseen time
 includes process startup before the reader appears. Recordings without these
 thread roles omit the breakdown.
 
+If a parser identified with `--parser-thread` ran before the first worker,
+`launches[].parser_cpu` shows where its CPU time went. Compare
+`different_core_s` with `sibling_s` to see how much of that time
+overlapped the reader on separate physical cores or SMT siblings.
+The rest falls into periods when the reader was ready, waiting,
+starting up or unseen. The six parts add up to parser `run_s`.
+Two helpers running for one second each contribute two CPU-seconds.
+Keep these figures separate from the reader's elapsed delay.
+
 ### Did an earlier start leave a gap later?
 
 A first worker can run briefly and finish before the main proof team is ready.

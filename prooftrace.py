@@ -625,9 +625,44 @@ def wait_overlap(data, gaps):
     return dict(combined_s=combined / 1e6, groups=rows)
 
 
+def parser_overlap(physical, reader, runs):
+    """Partition parser CPU, not wall time. Multiple helpers can run at once."""
+    service = Counter()
+    first = 0
+    for a, b, cpu in runs:
+        # Both lists are in start order. Only skip reader intervals
+        # that cannot intersect this or any later parser run.
+        while first < len(reader) and reader[first][1] <= a:
+            first += 1
+        i = first
+        missing = b - a
+        while i < len(reader) and reader[i][0] < b:
+            x, y, other, state = reader[i]
+            i += 1
+            dt = min(b, y) - max(a, x)
+            if dt <= 0:
+                continue
+            if state == "run":
+                # summarize() already rejects two claims on the same CPU.
+                state = "sibling" if physical[cpu] == physical[other] else "different_core"
+            elif state not in ("new", "ready"):
+                state = "waiting"
+            service[state] += dt
+            missing -= dt
+        if missing < 0:
+            raise ValueError("overlapping reader times during parser run")
+        service["unseen"] += missing
+    return dict(run_s=service.total() / 1e6, **{
+        key + "_s": service[key] / 1e6
+        for key in ("sibling", "different_core", "ready", "waiting", "new", "unseen")
+    })
+
+
 def launches(data, physical, shared, first, reader_spans):
     """Partition elapsed time up to the first worker dispatch, once per export."""
     clocks, readers = defaultdict(Counter), defaultdict(set)
+    helpers = {case for case, _, role in data["threads"] if role == "Parser"}
+    parser, reader = defaultdict(list), defaultdict(list)
     for a, b, i, cpu, state, _ in reader_spans:
         case = data["threads"][i][0]
         if case not in first:
@@ -635,6 +670,12 @@ def launches(data, physical, shared, first, reader_spans):
         a, b = max(a, data["cases"][case][2]), min(b, first[case])
         if a >= b:
             continue
+        if case in helpers:
+            if data["threads"][i][2] == "Parser":
+                if state == "run":
+                    parser[case].append((a, b, cpu))
+                continue
+            reader[case].append((a, b, cpu, state))
         readers[case].add(i)
         clock = clocks[case]
         clock[state] += b - a
@@ -662,6 +703,8 @@ def launches(data, physical, shared, first, reader_spans):
                          other_s=(times.total() - sum(times[k] for k in
                                   ("run", "ready", "io", "sync"))) / 1e6,
                          unseen_s=unseen / 1e6))
+        if case in parser:
+            rows[-1]["parser_cpu"] = parser_overlap(physical, reader[case], parser[case])
     return sorted(rows, key=lambda r: -r["delay_s"])
 
 
@@ -712,7 +755,7 @@ def summarize(data, child_cpu=None, *, gap_slices=None):
         a, b, i, c, state, _ = span
         case, _, role = data["threads"][i]
         by_role[role][state] += b - a
-        if role == "Checker" and case not in first:
+        if role in ("Checker", "Parser") and case not in first:
             reader_spans.append(span)
         if state == "run":
             service[c] += b - a

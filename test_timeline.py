@@ -494,6 +494,38 @@ class Timeline(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no helper"):
             decode("absent")
 
+    def test_parser_cpu_follows_the_reader_until_first_dispatch(self):
+        trace = Trace(self.report, [["one", [0, 1]], ["two", [2, 3]]], "Linux")
+        trace.threads = [[0, 8, "Process"], [0, 9, "Checker"], [0, 10, "Worker"],
+                         [0, 11, "Parser"], [0, 12, "Parser"]]
+        trace.span(1, 40000, 60000, -1, "new")
+        trace.span(1, 60000, 200000, 0)
+        trace.span(1, 200000, 220000, -1, "ready")
+        trace.span(1, 220000, 250000, -1, "io")
+        trace.span(1, 250000, 300000, -1, "sync")
+        trace.span(1, 300000, 600000, 2)
+        trace.span(2, 500000, 700000, 3)
+        # The reader changes physical core while the parser stays put.
+        trace.span(3, 10000, 540000, 1)
+        trace.span(3, 540000, 650000, -1, "wait")
+        trace.span(4, 100000, 180000, 3)
+        launch, = summarize(trace.data())["launches"]
+        self.assertEqual(launch["parser_cpu"], dict(
+            run_s=.57, sibling_s=.14, different_core_s=.28, ready_s=.02,
+            waiting_s=.08, new_s=.02, unseen_s=.03,
+        ))
+        self.assertEqual(launch["delay_s"], .5)
+        self.assertEqual(launch["run_s"], .34)
+
+    def test_late_parser_leaves_launch_unchanged(self):
+        trace = Trace(self.report, [["one", [0, 1]]], "Linux")
+        trace.threads = [[0, 9, "Checker"], [0, 10, "Worker"], [0, 11, "Parser"]]
+        trace.span(0, 0, 50000, 0)
+        trace.span(1, 50000, 60000, 0)
+        trace.span(2, 50000, 80000, 1)
+        launch, = summarize(trace.data())["launches"]
+        self.assertNotIn("parser_cpu", launch)
+
     def test_first_worker_partitions_reader_time(self):
         trace = Trace(self.report, [["core", [0, 1, 2]], ["other", [3]]], "Linux")
         trace.threads = [[0, 8, "Process"], [0, 9, "Checker"], [0, 10, "Worker"],
