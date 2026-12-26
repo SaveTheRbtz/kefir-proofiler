@@ -465,6 +465,35 @@ class Timeline(unittest.TestCase):
         self.assertEqual([(g["start_s"], g["busiest"][0]["run_s"]) for g in gaps],
                          [(.3, .5), (0, .2), (.9, .1)])
 
+    def test_parser_is_not_a_proof_worker(self):
+        from prooftrace import export_stats
+        # Linux reports the name after dispatch. The next lifetime reuses
+        # the same TID without inheriting the name.
+        raw = self.raw.replace("      8/8       [004] 900.190", """\
+      8/9       [000] 900.120000000: PERF_RECORD_FORK(8:10):(8:9)
+      8/10      [001] 900.130000000: PERF_RECORD_SWITCH IN
+      8/10      [001] 900.135000000: PERF_RECORD_COMM: parse:8/10
+      8/10      [001] 900.145000000: PERF_RECORD_EXIT(8:10):(7:7)
+      8/9       [000] 900.150000000: PERF_RECORD_FORK(8:10):(8:9)
+      8/10      [001] 900.155000000: PERF_RECORD_SWITCH IN
+      8/10      [001] 900.160000000: PERF_RECORD_COMM: parse-more:8/10
+      8/10      [001] 900.180000000: PERF_RECORD_EXIT(8:10):(7:7)
+      8/8       [004] 900.190""")
+
+        def decode(name):
+            trace = Trace(self.report, self.cores, "Linux")
+            return linux(trace, 900, StringIO(raw), parser_thread=name).data()
+
+        default, named = self.decode(raw), decode("parse")
+        self.assertEqual(default["spans"], named["spans"])
+        self.assertEqual([t[2] for t in named["threads"]], ["Process", "Checker", "Parser", "Worker"])
+        old, new = (export_stats(d)[0][0] for d in (default, named))
+        self.assertEqual(old["scheduled_s"], new["scheduled_s"])
+        self.assertEqual((old["first_worker_s"], new["first_worker_s"]), (.13, .155))
+        self.assertEqual(new["worker_service_s"], [.025])
+        with self.assertRaisesRegex(ValueError, "no helper"):
+            decode("absent")
+
     def test_first_worker_partitions_reader_time(self):
         trace = Trace(self.report, [["core", [0, 1, 2]], ["other", [3]]], "Linux")
         trace.threads = [[0, 8, "Process"], [0, 9, "Checker"], [0, 10, "Worker"],

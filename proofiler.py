@@ -117,6 +117,8 @@ def main():
     single.add_argument("directory", type=Path)
     single.add_argument("--image", type=Path, help="recorded kefir.exe for a live Windows slice")
     single.add_argument("--inline", action="store_true", help="expand inlined calls in a Linux LBR capture")
+    single.add_argument("--parser-thread", metavar="NAME",
+                        help="Linux only: treat helpers named NAME as dedicated parsers")
     single.add_argument("--bound-exits", action="store_true",
                         help="Linux only: omit ambiguous final dispatches and bound their CPU time")
     single.add_argument("--json", action="store_true", help="also print the full summary as JSON")
@@ -213,7 +215,7 @@ def main():
                 print("Open", args.html.resolve().as_uri())
         else:
             stats = render(args.directory, image=args.image, inline=args.inline,
-                           bound_exits=args.bound_exits)
+                           bound_exits=args.bound_exits, parser_thread=args.parser_thread)
             if args.json:
                 print(json.dumps(stats, indent=2))
             else:

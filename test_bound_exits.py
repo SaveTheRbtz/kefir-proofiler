@@ -165,7 +165,7 @@ class BoundExits(unittest.TestCase):
             directory = Path(tmp)
             with patch("prooftrace.read_linux", return_value=self.decode(self.raw)) as read:
                 stats = render(directory, bound_exits=True)
-            read.assert_called_once_with(directory, inline=False, bound_exits=True)
+            read.assert_called_once_with(directory, inline=False, bound_exits=True, parser_thread=None)
             self.assertEqual(json.loads((directory / "summary.json").read_text()), stats)
             page = directory / "timeline.html"
             data = read_timeline(page)
@@ -206,6 +206,10 @@ class BoundExits(unittest.TestCase):
         account(complete, ["kefir"], control)
         self.assertEqual(out.getvalue(), control.getvalue())
         self.assertIn("0.500000", out.getvalue())
+        data["threads"][tail["thread"]][2] = "Parser"
+        parsers = StringIO()
+        account(data, ["kefir"], parsers, bound_exits=True)
+        self.assertEqual(parsers.getvalue(), control.getvalue())
 
         intervals = data["exit_bounds"]["intervals"]
         for bad in ({}, dict(tail, thread=-1), dict(tail, thread=worker),

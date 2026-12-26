@@ -220,7 +220,7 @@ def occupancy_bounds(duration_ns, cpus, edges, intervals):
     return dict(capacity_gap_ns=[gap_min, gap_max], shortfall_ns=[short_min, short_max])
 
 
-def linux(trace, start, lines, *, inlines=None, bound_exits=False):
+def linux(trace, start, lines, *, inlines=None, bound_exits=False, parser_thread=None):
     origin = round(start * 1e9)
     # All lifecycle and switch events are on CLOCK_MONOTONIC. FORK runs
     # on the parent CPU, which need not be the child's first CPU.
@@ -278,6 +278,11 @@ def linux(trace, start, lines, *, inlines=None, bound_exits=False):
                 raise ValueError(f"additional event for TID {tid} after censored exit")
             continue  # e.g. the Python child before exec
         i = trace.live[key]
+        # A dedicated parser can run before any proof job is ready. Match
+        # the recorded lifetime, including dispatches before it set its name.
+        if (parser_thread is not None and trace.threads[i][2] == "Worker"
+                and event == f"PERF_RECORD_COMM: {parser_thread}:{pid}/{tid}"):
+            trace.threads[i][2] = "Parser"
         # perf script prints the effective sample period separately from
         # the requested event name. Switch and lifetime records have none.
         period = None
@@ -404,6 +409,8 @@ def linux(trace, start, lines, *, inlines=None, bound_exits=False):
             censored_cpu_upper_ns=upper, observed_cpu_ns=observed.total(),
             observed_by_cpu_ns={str(c): observed[c] for c in sorted(trace.cpus)},
             **occupancy_bounds(trace.duration_ns, len(trace.cpus), edges, censored))
+    if parser_thread is not None and not any(t[2] == "Parser" for t in trace.threads):
+        raise ValueError(f"no helper with recorded thread name {parser_thread!r}")
     if inlines:
         inlines.expand(trace)
     if any(r.get("attempts") for r in trace.cases):
@@ -411,7 +418,7 @@ def linux(trace, start, lines, *, inlines=None, bound_exits=False):
     return trace
 
 
-def read_linux(directory, *, inline=False, bound_exits=False):
+def read_linux(directory, *, inline=False, bound_exits=False, parser_thread=None):
     report = json.loads((directory / "arena.json").read_text())
     if "checker_path" in report:
         if digest(Path(report["checker_path"])) != report["checker_sha256"]:
@@ -433,7 +440,7 @@ def read_linux(directory, *, inline=False, bound_exits=False):
         command.append("--show-mmap-events")
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, errors="replace") as proc:
         linux(trace, report["monotonic_start"], proc.stdout, inlines=inlines,
-              bound_exits=bound_exits)
+              bound_exits=bound_exits, parser_thread=parser_thread)
     if proc.returncode:
         raise ValueError(f"perf script exited with {proc.returncode}")
     requested = directory / "lbr-period.txt"
@@ -1008,7 +1015,10 @@ def attach_paths(data, paths):
     return dict(matched=len(paths), samples=len(data["samples"]), callers=dict(hits.most_common()))
 
 
-def render(directory, *, image=None, inline=False, bound_exits=False):
+def render(directory, *, image=None, inline=False, bound_exits=False, parser_thread=None):
+    if parser_thread is not None and (not parser_thread or any(
+            (directory / name).exists() for name in ("slice.json", "windows.json"))):
+        raise ValueError("--parser-thread requires a Linux perf capture and a thread name")
     if bound_exits and any((directory / name).exists() for name in ("slice.json", "windows.json")):
         raise ValueError("--bound-exits requires a Linux perf capture")
     if inline and not (directory / "lbr-period.txt").is_file():
@@ -1022,7 +1032,8 @@ def render(directory, *, image=None, inline=False, bound_exits=False):
         with (directory / "switches.txt").open() as raw:
             trace = windows(json.loads((directory / "windows.json").read_text()), raw)
     else:
-        trace = read_linux(directory, inline=inline, bound_exits=bound_exits)
+        trace = read_linux(directory, inline=inline, bound_exits=bound_exits,
+                           parser_thread=parser_thread)
     data = trace.data()
     if trace.exit_bounds:
         summary = summarize(data, trace.cpu_seconds)

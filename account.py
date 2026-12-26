@@ -24,7 +24,7 @@ def check_worker_exits(data, *, bound_workers=False):
         name, pid = data["cases"][case][:2]
         if (pid, tid, name) != (tail.get("pid"), tail.get("tid"), tail.get("name")):
             raise ValueError("censored exit does not match the recorded thread")
-        if role not in ("Checker", "Process") and not (bound_workers and role == "Worker"):
+        if role not in ("Checker", "Process", "Parser") and not (bound_workers and role == "Worker"):
             raise ValueError(f"cannot account for censored {role} thread in {name!r}")
         if bound_workers:
             start, end = tail.get("start_ns"), tail.get("end_ns")

@@ -89,6 +89,22 @@ of `summary.json`. Proofiler shows only the interval from the first to the last
 sample on the same CPU. Blank edges can still contain work. One sample alone
 cannot establish an interval. Try a longer recording in that case.
 
+### Separate input parsing from proof checking
+
+If Kefir starts a dedicated parser before the proof workers, use its
+exact Linux thread name when you render the capture.
+
+```sh
+python3 proofiler.py render recordings/linux --parser-thread parse
+```
+
+The **Parser** lane still counts toward CPU usage and shows time asleep
+or ready to run. The first proof worker now determines the launch time.
+Worker groups, tails and speedup projections exclude the parser from
+the proof team. Use this option only when the name identifies dedicated
+parser threads for their entire lifetime. Proofiler uses the name in
+the recorded thread event. A recycled thread ID gets a fresh role.
+
 ### Follow a long check on Windows
 
 If an export runs for hours, open the process samples from Kefir’s
