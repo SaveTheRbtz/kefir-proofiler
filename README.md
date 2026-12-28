@@ -112,9 +112,9 @@ still open without the panel.
   counts only one lane. Newer snapshots cover earlier work.
 - A refused reservation can trigger reclamation and still succeed.
   The panel lists the first ten records in merge order. See `summary.json`
-  for all requests. **Storage retries** counts attempts. A proof can retry
-  alongside others, then get the remaining memory to itself if it still
-  needs space. Completed judgments stay verified.
+  for all requests. **Storage retries** counts attempts. **Scheduled alone**
+  counts the subset with no other proof in that retry. A single proof can
+  still use several CPUs. Completed judgments stay verified.
 
 On supported Linux machines, the allocation table counts sampled slow loads.
 **HITM** means another cache had a modified copy of the line. A **remote HITM**

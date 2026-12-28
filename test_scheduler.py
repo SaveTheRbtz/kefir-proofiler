@@ -35,6 +35,10 @@ class SchedulerTests(unittest.TestCase):
         row, = observations([case], 0, {})
         self.assertEqual(row["storage_retries"], 1)
         self.assertNotIn("discarded", row)
+        s["storage_isolated"] = 1
+        self.assertEqual(observations([case], 0, {})[0]["storage_isolated"], 1)
+        with patch.dict(s, storage_isolated=2), self.assertRaisesRegex(ValueError, "retry"):
+            observations([case], 0, {})
         with patch.dict(lane, delivered=4), self.assertRaisesRegex(ValueError, "incomplete"):
             observations([case], 0, {})
 

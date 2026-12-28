@@ -72,6 +72,8 @@ def observations(cases, start, allocations):
             raise ValueError("inconsistent snapshot counts")
         for k in ("delivered", "superseded"):
             s[k] = sum(l[k] for l in lanes)
+        if "storage_isolated" in s and not 0 <= s["storage_isolated"] <= s.get("storage_retries", -1):
+            raise ValueError("inconsistent storage retry counts")
         if "storage_retries" not in s:
             s["discarded"] = sum(l.get("discarded", 0) for l in lanes)
         s["untouched"] = s["snapshots"] - s["consumed"]
