@@ -89,6 +89,38 @@ of `summary.json`. Proofiler shows only the interval from the first to the last
 sample on the same CPU. Blank edges can still contain work. One sample alone
 cannot establish an interval. Try a longer recording in that case.
 
+### Is one proof holding up the queue?
+
+Open **Proof scheduler** in a Linux recording made with
+[Kefir's diagnostic build](https://github.com/SaveTheRbtz/kefir/blob/codex/arena-minute/scripts/bench/README.md#scheduler-observations).
+Choose an export and click **Inspect final** to zoom from its last publication
+to its last worker judgment. **Tail average** shows how many CPUs ran that
+export and how many of its threads were visibly ready during that interval.
+The tables cover the whole export even when you zoom. Older recordings
+still open without the panel.
+
+![Reachability used about three CPUs after the last publication. Lane 0 held its graph the longest.](images/scheduler.png)
+
+- **Pending / ready** shows two peaks at lane pickup. A large queue with only
+  one job eligible to run at a time points to the scheduler's dependency or
+  cache ownership rules. Check the timeline for idle cores in the same run.
+- **Publish** and **Pickup** show total time acquiring / holding the inbox
+  lock. Bars in **Owner** compare hold times, including actual checking.
+  A long hold only matters to another worker if it needs that lock.
+- A snapshot can reach several lanes. An **unread** snapshot reached none
+  of its consumers before replacement or discard. A **replaced** update
+  counts only one lane. Newer snapshots cover earlier work.
+- A refused reservation can trigger reclamation and still succeed.
+  The panel lists the first ten records in merge order. See `summary.json`
+  for all requests. CPU time covers the thread rechecking completed jobs.
+
+On supported Linux machines, the allocation table counts sampled slow loads.
+**HITM** means another cache had a modified copy of the line. A **remote HITM**
+also carries the processor's remote indicator. These samples can reflect
+useful communication. Check the access pattern before attributing them to
+false sharing. **Unattributed** includes memory outside the tracked allocations.
+Keep raw captures private as they may contain process addresses and paths.
+
 ### Separate input parsing from proof checking
 
 If Kefir starts a dedicated parser before the proof workers, use its

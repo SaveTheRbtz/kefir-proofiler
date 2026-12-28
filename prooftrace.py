@@ -55,6 +55,7 @@ def phase(symbol):
 class Trace:
     def __init__(self, report, cores, source):
         self.cases = sorted(report["results"], key=lambda r: r["start_seconds"])
+        self.allocations = {}
         self.duration = round(report["elapsed_seconds"] * 1e6)
         self.duration_ns = round(report["elapsed_seconds"] * 1e9)
         self.cpus = {cpu for _, siblings in cores for cpu in siblings}
@@ -289,10 +290,12 @@ def linux(trace, start, lines, *, inlines=None, bound_exits=False, parser_thread
         if event[:1].isdigit():
             count, event = event.split(None, 1)
             period = int(count)
-        if bound_exits and event.startswith(("cpu-clock", "cycles/", "mem_load_retired.l3_miss")):
+        if bound_exits and event.startswith(("cpu-clock", "cycles/", "mem_load_retired.l3_miss", "cpu/mem-loads")):
             if i not in active or stamp < active[i][0] or cpu != active[i][1]:
                 raise ValueError(f"sample contradicts the dispatch of TID {tid}")
-        if hit := LBR.fullmatch(event):
+        if event.startswith("cpu/mem-loads") and pid in trace.allocations:
+            trace.allocations[pid].sample(stamp, event)
+        elif hit := LBR.fullmatch(event):
             if not period or period != int(hit[1]) or trace.cycle_period not in (None, period):
                 raise ValueError("inconsistent cycle sampling period")
             trace.cycle_period = period
@@ -425,10 +428,19 @@ def read_linux(directory, *, inline=False, bound_exits=False, parser_thread=None
             raise ValueError("checker changed before symbolization")
     cores = json.loads((directory / "cores.json").read_text())
     trace = Trace(report, cores, "Linux perf")
+    from scheduler import Allocations, observations, tail_service
+    trace.allocations = {r["pid"]: Allocations(r["allocation_ranges"])
+                         for r in trace.cases if "allocation_ranges" in r}
+    fields = "pid,tid,cpu,time,period,event,ip,sym,symoff"
+    # Keep the standard event stream and decode load addresses in the
+    # same pass, after the checker exec and process filters.
+    formats = ["-F", fields]
+    if trace.allocations:
+        formats = ["-F", "sw:" + fields, "-F", "raw:pid,tid,cpu,time,period,event,addr,data_src"]
     command = [
         "perf", "script", "--ns", "--show-switch-events", "--show-task-events",
         "--show-lost-events", "--no-inline",
-        "-F", "pid,tid,cpu,time,period,event,ip,sym,symoff",
+        *formats,
         "-i", str(directory / "perf.data"),
     ]
     inlines = None
@@ -443,6 +455,9 @@ def read_linux(directory, *, inline=False, bound_exits=False, parser_thread=None
               bound_exits=bound_exits, parser_thread=parser_thread)
     if proc.returncode:
         raise ValueError(f"perf script exited with {proc.returncode}")
+    trace.scheduler = observations(trace.cases, report["monotonic_start"], trace.allocations)
+    if trace.scheduler and not trace.exit_bounds:
+        tail_service(trace.scheduler, trace.threads, trace.spans)
     requested = directory / "lbr-period.txt"
     if requested.exists() and (trace.cycle_period != int(requested.read_text()) or not trace.paths):
         raise ValueError("missing LBR caller samples or wrong cycle period")
@@ -1089,6 +1104,8 @@ def render(directory, *, image=None, inline=False, bound_exits=False, parser_thr
         data["shortfalls"] = summary["largest_shortfalls"]
         data["wait_overlap"] = summary["wait_overlap"]
         data["tails"] = summary["worker_tails"]
+    if getattr(trace, "scheduler", None):
+        summary["scheduler"] = data["scheduler"] = trace.scheduler
     summary["samples_by_occupancy"] = classify_samples(data)
     if trace.paths:
         summary["call_stacks"] = attach_paths(data, trace.paths)

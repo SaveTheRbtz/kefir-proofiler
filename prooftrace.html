@@ -41,13 +41,23 @@ canvas{display:block;width:100%;cursor:crosshair;touch-action:none}
 p{color:var(--dim);font-size:12px;margin:9px 0}
 #gaps{margin:16px 0;font-size:13px}
 #gaps button{font:12px monospace}
-#waits{font-size:13px;margin:12px 0}
-#waits summary{cursor:pointer;color:#a6e6e2}
-#waits table{border-collapse:collapse;max-width:100%;font:12px monospace}
-#waits th,#waits td{text-align:right;padding:5px 9px;border-bottom:1px solid var(--edge)}
-#waits th:first-child,#waits td:first-child{text-align:left}
-#waits button{font:12px monospace;min-height:25px;overflow-wrap:anywhere}
-#waits div{overflow-x:auto}
+:is(#waits,#scheduler){font-size:13px;margin:12px 0}
+:is(#waits,#scheduler) summary{cursor:pointer;color:#a6e6e2}
+:is(#waits,#scheduler) table{border-collapse:collapse;max-width:100%;font:12px monospace}
+:is(#waits,#scheduler) th,:is(#waits,#scheduler) td{text-align:right;padding:5px 9px;border-bottom:1px solid var(--edge)}
+:is(#waits,#scheduler) th:first-child,:is(#waits,#scheduler) td:first-child{text-align:left}
+:is(#waits,#scheduler) button{font:12px monospace;min-height:25px;overflow-wrap:anywhere}
+:is(#waits,#scheduler) div{overflow-x:auto}
+#scheduler select{margin:10px 0;max-width:100%}
+#scheduler .controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+#scheduler .controls button{color:#a6e6e2}
+#scheduler th{color:#acd2eb}
+#scheduler p{margin:6px 0 10px}
+#scheduler .service{color:#a6e6e2;font-variant-numeric:tabular-nums}
+#scheduler .tables{display:flex;gap:24px;flex-wrap:wrap}
+#scheduler .tables>div{max-width:100%}
+#scheduler table{margin-top:8px;white-space:nowrap}
+#scheduler th,#scheduler td{font-variant-numeric:tabular-nums}
 #windows button,#shortfalls button,#attempts button,#tails button{margin:0 6px 4px 0;font:12px monospace}
 #attempts button{border-bottom:3px solid #8ddcea}
 #attempts button.miss{border-color:#ff9076}
@@ -83,6 +93,7 @@ p{color:var(--dim);font-size:12px;margin:9px 0}
 <p><span id="gap-key">Global gap across all exports · <i style="background:#ed8489"></i>Shortfall · <i style="background:#f1b353"></i>Gap with ready work · </span>Drag to zoom · Wheel at pointer · Double-click to reset · Hover a slice or sample for details.</p>
 <div id="gaps"></div>
 <details id="waits" hidden></details>
+<details id="scheduler" hidden></details>
 <div id="attempts"></div>
 <div id="shortfalls"></div>
 <div id="tails"></div>
@@ -239,6 +250,91 @@ async function start(){
         " · "+w.gap_with_ready_s.toFixed(2)+" CPU-s with a ready thread";
       el.onclick=()=>{select.value=focus=-1;range(w.start_s*1e6,w.end_s*1e6)};
     }
+  }
+  if(d.scheduler?.length){
+    const pane=$("scheduler"), ns=v=>v==null?"—":v<1000?v+" ns":fmt(Math.round(v/1000));
+    const jobs=d.scheduler.slice().sort((a,b)=>(b.tail_ns||0)-(a.tail_ns||0));
+    pane.hidden=false;
+    label(pane,"summary","Proof scheduler · "+jobs.length+(jobs.length===1?" export · ":" exports · ")+ns(jobs[0].tail_ns)+" longest tail");
+    const controls=label(pane,"div","");
+    controls.className="controls";
+    const choose=label(controls,"select","");
+    const jump=label(controls,"button","");
+    choose.setAttribute("aria-label","Scheduler export");
+    jobs.forEach((s,i)=>choose.add(new Option(s.name,i)));
+    const service=label(controls,"span","");
+    service.className="service";
+    const body=label(pane,"div","");
+    function report(s){
+      body.replaceChildren();
+      const line=t=>label(body,"p",t);
+      const tables=document.createElement("div");
+      tables.className="tables";
+      const table=(titles,rows,volume)=>{
+        const el=label(label(tables,"div",""),"table","");
+        const peak=volume&&Math.max(...volume);
+        const head=el.insertRow();
+        titles.forEach(t=>label(head,"th",t));
+        rows.forEach((cells,i)=>{
+          const tr=el.insertRow();
+          cells.forEach(v=>label(tr,"td",v));
+          if(peak){
+            const width=(100*volume[i]/peak)+"%";
+            tr.cells[titles.indexOf("Owner")].style.background="linear-gradient(90deg,#194843 "+width+",transparent "+width+")";
+          }
+        });
+      };
+      const mean=us=>{
+        const v=us/Math.round(s.tail_ns/1000);
+        return v>0 && v<0.01?"<0.01":v.toFixed(2);
+      };
+      service.textContent=s.tail_cpu_us==null?"":"Tail average · "+mean(s.tail_cpu_us)+
+        " CPUs running this export · "+mean(s.tail_ready_us)+" threads visibly ready";
+      jump.hidden=!(s.tail_ns>0 && s.published_us!=null);
+      if(!jump.hidden){
+        jump.textContent="Inspect final "+ns(s.tail_ns);
+        jump.onclick=()=>{
+          select.value=focus=s.case;
+          range(s.published_us,s.published_us+s.tail_ns/1000);
+          $("plot").scrollIntoView({block:"nearest"});
+        };
+      }
+      line("Whole export · Final publication to last judgment "+ns(s.tail_ns)+
+           " · "+s.untouched+" of "+s.snapshots+" snapshots went unread · "+
+           s.reused+" reused storage · "+s.superseded+" of "+s.delivered+" lane updates replaced before pickup");
+      line("Proof work on the reader · "+ns(s.reader_pool_ns)+" during parallel admission · "+
+           ns(s.reader_inline_ns)+" inline · "+ns(s.reader_drain_ns)+" while draining the pool");
+      const split=(title,x)=>title+" "+x.stolen+" stolen, "+x.inline+" inline";
+      if(s.premises&&s.successors)
+        line((s.decoder==="inline"?"Decoding stays on the reader · ":"")+split("Premises",s.premises)+" · "+split("Successor branches",s.successors));
+      body.append(tables);
+      if(s.lanes.length){
+        const locks=["publish","take","owner"];
+        const titles=["Lane","Jobs","Pending / ready","Picked up","Replaced","Publish","Pickup","Owner"];
+        if(s.lanes.some(l=>l.reclaim.calls)){locks.push("reclaim");titles.push("Reclaim")}
+        const interval=l=>l.calls?ns(l.wait_ns)+" / "+ns(l.held_ns):"—";
+        table(titles,s.lanes.map(l=>[l.id,l.assigned,l.max_pending+" / "+l.max_ready,l.consumed+" / "+l.delivered,l.superseded,
+          ...locks.map(key=>interval(l[key]))]),s.lanes.map(l=>l.owner.held_ns));
+        line("Queue peaks at pickup · pending jobs / runnable together. Peaks can occur at different times. Lock columns show total acquisition / hold time. Owner hold includes checking.");
+      }
+      if(s.discarded||s.rechecked||s.refusals.length)line(s.discarded+" updates discarded · "+s.rechecked+" completed judgments checked again · "+
+        ns(s.rebuild_ns)+" elapsed · "+ns(s.rebuild_cpu_ns)+" on CPU · "+s.refusals.length+" refused reservations");
+      if(s.refusals.length){
+        table(["Resource","Owner","Requested","Available","Local spare"],s.refusals.slice(0,10).map(r=>
+          [r.resource,r.provisional?"Provisional":"Required",r.requested,r.available,r.local]));
+        if(s.refusals.length>10)line("First 10 records shown. See summary.json for all refusals.");
+      }
+      if(s.memory){
+        const rows=Object.entries(s.memory).sort((a,b)=>b[1].hitm-a[1].hitm||b[1].loads-a[1].loads);
+        if(rows.length){
+          table(["Allocation","Sampled loads","HITM","Remote HITM"],rows.map(([k,r])=>[k,r.loads,r.hitm,r.remote_hitm]));
+          line("HITM counts sampled loads served from a modified cache line. Remote is a subset. A hit alone cannot establish false sharing."+
+               (d.throttle_events?" Perf throttled sampling during this recording.":""));
+        }else line("No memory samples for this export.");
+      }
+    }
+    choose.onchange=()=>report(jobs[+choose.value]);
+    report(jobs[0]);
   }
   function option(id,text){label(select,"option",text).value=id}
   option(-1,"All exports");
