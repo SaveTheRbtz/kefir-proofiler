@@ -323,7 +323,7 @@ async function start(){
       if(s.discarded||s.rechecked)line(s.discarded+" updates discarded · "+s.rechecked+" completed judgments checked again · "+
         ns(s.rebuild_ns)+" elapsed · "+ns(s.rebuild_cpu_ns)+" on CPU");
       if(s.storage_retries||s.refusals.length)
-        line(s.refusals.length+" refused reservations"+(s.storage_retries==null?"":" · unfinished judgments retried "+s.storage_retries));
+        line(s.refusals.length+" refused reservations"+(s.storage_retries==null?"":" · storage retries "+s.storage_retries));
       if(s.refusals.length){
         table(["Resource","Owner","Requested","Available","Local spare"],s.refusals.slice(0,10).map(r=>
           [r.resource,r.worker==null?(r.provisional?"Provisional":"Required"):(r.worker?"Worker":"Reader or exclusive check"),r.requested,r.available,r.local]));
