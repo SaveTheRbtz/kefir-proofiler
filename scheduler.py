@@ -66,12 +66,14 @@ def observations(cases, start, allocations):
         for lane in lanes:
             if not 0 <= lane["max_ready"] <= lane["max_pending"] <= lane["assigned"]:
                 raise ValueError("invalid scheduler queue depths")
-            if lane["consumed"] + lane["superseded"] + lane["discarded"] != lane["delivered"]:
+            if lane["consumed"] + lane["superseded"] + lane.get("discarded", 0) != lane["delivered"]:
                 raise ValueError("incomplete lane deliveries")
         if s["consumed"] > s["snapshots"] or s["reused"] > s["snapshots"]:
             raise ValueError("inconsistent snapshot counts")
-        for k in ("delivered", "superseded", "discarded"):
+        for k in ("delivered", "superseded"):
             s[k] = sum(l[k] for l in lanes)
+        if "storage_retries" not in s:
+            s["discarded"] = sum(l.get("discarded", 0) for l in lanes)
         s["untouched"] = s["snapshots"] - s["consumed"]
         s["name"], s["case"] = case["name"], index
         published = s.pop("publication_mono_ns", None)

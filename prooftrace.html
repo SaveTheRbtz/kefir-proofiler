@@ -309,19 +309,24 @@ async function start(){
         line((s.decoder==="inline"?"Decoding stays on the reader · ":"")+split("Premises",s.premises)+" · "+split("Successor branches",s.successors));
       body.append(tables);
       if(s.lanes.length){
-        const locks=["publish","take","owner"];
-        const titles=["Lane","Jobs","Pending / ready","Picked up","Replaced","Publish","Pickup","Owner"];
-        if(s.lanes.some(l=>l.reclaim.calls)){locks.push("reclaim");titles.push("Reclaim")}
-        const interval=l=>l.calls?ns(l.wait_ns)+" / "+ns(l.held_ns):"—";
+        const locks=["publish","take"];
+        const titles=["Lane","Jobs","Pending / ready","Picked up","Replaced","Publish","Pickup"];
+        const owners=s.lanes.every(l=>l.owner);
+        if(owners){locks.push("owner");titles.push("Owner")}
+        if(s.lanes.some(l=>l.reclaim?.calls)){locks.push("reclaim");titles.push("Reclaim")}
+        const interval=l=>l?.calls?ns(l.wait_ns)+" / "+ns(l.held_ns):"—";
         table(titles,s.lanes.map(l=>[l.id,l.assigned,l.max_pending+" / "+l.max_ready,l.consumed+" / "+l.delivered,l.superseded,
-          ...locks.map(key=>interval(l[key]))]),s.lanes.map(l=>l.owner.held_ns));
-        line("Queue peaks at pickup · pending jobs / runnable together. Peaks can occur at different times. Lock columns show total acquisition / hold time. Owner hold includes checking.");
+          ...locks.map(key=>interval(l[key]))]),owners&&s.lanes.map(l=>l.owner.held_ns));
+        line("Queue peaks at pickup · pending jobs / runnable together. Peaks can occur at different times. Lock columns show total acquisition / hold time."+
+          (owners?" Owner hold includes checking.":""));
       }
-      if(s.discarded||s.rechecked||s.refusals.length)line(s.discarded+" updates discarded · "+s.rechecked+" completed judgments checked again · "+
-        ns(s.rebuild_ns)+" elapsed · "+ns(s.rebuild_cpu_ns)+" on CPU · "+s.refusals.length+" refused reservations");
+      if(s.discarded||s.rechecked)line(s.discarded+" updates discarded · "+s.rechecked+" completed judgments checked again · "+
+        ns(s.rebuild_ns)+" elapsed · "+ns(s.rebuild_cpu_ns)+" on CPU");
+      if(s.storage_retries||s.refusals.length)
+        line(s.refusals.length+" refused reservations"+(s.storage_retries==null?"":" · unfinished judgments retried "+s.storage_retries));
       if(s.refusals.length){
         table(["Resource","Owner","Requested","Available","Local spare"],s.refusals.slice(0,10).map(r=>
-          [r.resource,r.provisional?"Provisional":"Required",r.requested,r.available,r.local]));
+          [r.resource,r.worker==null?(r.provisional?"Provisional":"Required"):(r.worker?"Worker":"Reader or exclusive check"),r.requested,r.available,r.local]));
         if(s.refusals.length>10)line("First 10 records shown. See summary.json for all refusals.");
       }
       if(s.memory){

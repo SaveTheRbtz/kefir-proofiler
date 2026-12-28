@@ -65,7 +65,7 @@ Controls appear when the recording contains the corresponding events.
 
 ## Open your own recording
 
-Use [Kefir’s recording guide](https://github.com/SaveTheRbtz/kefir/blob/codex/arena-minute/scripts/bench/README.md#proof-timelines)
+Use [Kefir’s recording guide](https://github.com/SaveTheRbtz/kefir/blob/main/scripts/bench/README.md#proof-timelines)
 to capture a run. Give Proofiler the **folder** containing the recording.
 
 ```sh
@@ -92,7 +92,7 @@ cannot establish an interval. Try a longer recording in that case.
 ### Is one proof holding up the queue?
 
 Open **Proof scheduler** in a Linux recording made with
-[Kefir's diagnostic build](https://github.com/SaveTheRbtz/kefir/blob/codex/arena-minute/scripts/bench/README.md#scheduler-observations).
+[Kefir's diagnostic build](https://github.com/SaveTheRbtz/kefir/blob/main/scripts/bench/README.md#scheduler-observations).
 Choose an export and click **Inspect final** to zoom from its last publication
 to its last worker judgment. **Tail average** shows how many CPUs ran that
 export and how many of its threads were visibly ready during that interval.
@@ -105,14 +105,15 @@ still open without the panel.
   one job eligible to run at a time points to the scheduler's dependency or
   cache ownership rules. Check the timeline for idle cores in the same run.
 - **Publish** and **Pickup** show total time acquiring / holding the inbox
-  lock. Bars in **Owner** compare hold times, including actual checking.
-  A long hold only matters to another worker if it needs that lock.
+  lock. **Reclaim** shows the same measurements for cache eviction. Older
+  captures also show **Owner** hold times, which include checking.
 - A snapshot can reach several lanes. An **unread** snapshot reached none
   of its consumers before replacement or discard. A **replaced** update
   counts only one lane. Newer snapshots cover earlier work.
 - A refused reservation can trigger reclamation and still succeed.
   The panel lists the first ten records in merge order. See `summary.json`
-  for all requests. CPU time covers the thread rechecking completed jobs.
+  for all requests. **Unfinished judgments retried** counts checks that ran
+  again after workers released their caches. Completed jobs stay verified.
 
 On supported Linux machines, the allocation table counts sampled slow loads.
 **HITM** means another cache had a modified copy of the line. A **remote HITM**
@@ -140,7 +141,7 @@ the recorded thread event. A recycled thread ID gets a fresh role.
 ### Follow a long check on Windows
 
 If an export runs for hours, open the process samples from Kefir’s
-[Windows runner](https://github.com/SaveTheRbtz/kefir/blob/codex/arena-minute/scripts/bench/README.md#zen-3-comparison).
+[Windows runner](https://github.com/SaveTheRbtz/kefir/blob/main/scripts/bench/README.md#zen-3-comparison).
 Give the number of logical CPUs available **during the check**. You can also
 try this [two-hour GRH recording](https://github.com/SaveTheRbtz/kefir/raw/14f619003d3acd6fb0941bcc42b148f36d93514f/scripts/bench/evidence/grh-service.csv).
 

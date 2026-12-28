@@ -27,6 +27,17 @@ class SchedulerTests(unittest.TestCase):
                 with patch.dict(lane, {key: value}):
                     observations(cases, 1, {})
 
+    def test_completed_jobs_survive_cache_eviction(self):
+        lane = dict(id=0, assigned=4, max_pending=3, max_ready=2,
+                    delivered=3, consumed=2, superseded=1)
+        s = dict(lanes=[lane], snapshots=3, reused=1, consumed=2, storage_retries=1)
+        case = dict(name="proof", pid=5, scheduler=s)
+        row, = observations([case], 0, {})
+        self.assertEqual(row["storage_retries"], 1)
+        self.assertNotIn("discarded", row)
+        with patch.dict(lane, delivered=4), self.assertRaisesRegex(ValueError, "incomplete"):
+            observations([case], 0, {})
+
     def test_memory_lifetimes_and_address_reuse(self):
         alloc = Allocations([
             "PROOF_RANGE 1 200 20 Slot", "PROOF_RANGE 3 200 0 Slot",
